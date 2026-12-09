@@ -1,0 +1,204 @@
+{% extends "base.html" %}{% block title %}Characters, sets and wardrobe{% endblock %}
+{% block bodyattrs %} data-production="{{ s.id }}"{% endblock %}
+{% block body %}
+<h1>{{ s.title or '(untitled)' }}</h1>
+<p><a href="/productions/{{ s.id }}">← Production</a> · {{ s.category }} · {{ s.language }}</p>
+{% include "_story_tabs.html" %}
+{% if saved %}<div class="ok">Saved. The beat sheet is written from the cast as it is now.</div>{% endif %}
+{% if not cast.characters %}<p>The characters, sets and wardrobe are not written yet. This page refreshes when they are ready.</p>
+{% else %}
+{% if working %}<p class="muted">Writing the rows you marked again… this page refreshes when it is ready.</p>{% endif %}
+{% if editable %}<p class="muted">Edit any field and press <strong>Save changes</strong>, add or remove rows, or tick <strong>Regenerate</strong> on a row (or a whole group) and say what should change. Everything you tick is sent in one call when you press <strong>Send regeneration</strong>. Rows you edited by hand and also regenerate are rewritten, so save first.</p>
+<div id="banner"></div>{% endif %}
+
+<h2>Characters</h2>
+{% if editable %}<div class="actions"><button type="button" class="quiet" data-group-toggle="characters">Regenerate all characters…</button><button type="button" class="quiet" id="add-char">Add a character</button></div>
+<div class="rowcard regen" data-group-note="characters" hidden><label>Feedback for every character<textarea rows="2" data-note placeholder="What should change across all the characters?"></textarea></label></div>{% endif %}
+<div id="chars">
+{% for c in cast.characters %}
+<section class="rowcard" data-kind="character" data-code="{{ c.code }}" data-slot="{{ c.slot_role or '' }}">
+ <header><strong>{{ c.code }}</strong> <span class="nm">{{ c.name }}</span>{% if c.slot_role %}<small>(your "{{ c.slot_role }}"; carries your photo)</small>{% endif %}{% if c.human_edited %}<span class="chip">edited by hand</span>{% endif %}<span class="sp"></span>
+  {% if editable %}<label><input type="checkbox" data-regen> Regenerate</label>{% if not c.slot_role %}<button type="button" class="quiet" data-remove>Remove</button>{% endif %}{% endif %}</header>
+ {% if editable %}
+ <div class="grid2">
+  <label>Name<input type="text" data-f="name" data-key="characters.{{ c.code }}.name" value="{{ c.name }}"></label>
+  <label>Role in the story<input type="text" data-f="role" data-key="characters.{{ c.code }}.role" value="{{ c.role }}"></label>
+  <label>Age<input type="number" data-f="age" data-key="characters.{{ c.code }}.age" value="{{ c.age }}" min="5" max="110"></label>
+  <label><span>Lead character</span><input type="checkbox" data-f="is_lead" {{ 'checked' if c.is_lead }}></label>
+  <label><span>Speaks (has dialogue)</span><input type="checkbox" data-f="speaks" {{ 'checked' if c.speaks }}></label>
+ </div>
+ <label>Personality<textarea rows="2" data-f="personality" data-key="characters.{{ c.code }}.personality">{{ c.personality }}</textarea></label>
+ <label>How they talk (pace, habits, fillers; the script writer uses this)<textarea rows="2" data-f="speech_style" data-key="characters.{{ c.code }}.speech_style">{{ c.speech_style }}</textarea></label>
+ <label>Visual description (35 to 80 words, appearance only)<textarea rows="3" data-f="visual_description" data-key="characters.{{ c.code }}.visual_description">{{ c.visual_description }}</textarea></label>
+ <div hidden data-note-box><label>What should change in this character?<textarea rows="2" data-note></textarea></label></div>
+ {% else %}
+ <p>{{ c.role }}{% if c.is_lead %} · lead{% endif %} · {{ c.age }}{% if not c.speaks %} · does not speak{% endif %}</p>
+ <p>{{ c.personality }}</p>{% if c.speech_style %}<p><em>Talks:</em> {{ c.speech_style }}</p>{% endif %}<p>{{ c.visual_description }}</p>
+ {% endif %}
+</section>
+{% endfor %}
+</div>
+
+<h2>Sets</h2>
+{% if editable %}<div class="actions"><button type="button" class="quiet" data-group-toggle="sets">Regenerate all sets…</button><button type="button" class="quiet" id="add-set">Add a set</button></div>
+<div class="rowcard regen" data-group-note="sets" hidden><label>Feedback for every set<textarea rows="2" data-note placeholder="What should change across all the sets?"></textarea></label></div>{% endif %}
+<div id="sets">
+{% for st in cast.sets %}
+<section class="rowcard" data-kind="set" data-code="{{ st.code }}">
+ <header><strong>{{ st.code }}</strong> <span class="nm">{{ st.name }}</span>{% if not editable %}<small>{{ st.times_of_day|join(', ') }}</small>{% endif %}<span class="sp"></span>
+  {% if editable %}<label><input type="checkbox" data-regen> Regenerate</label><button type="button" class="quiet" data-remove>Remove</button>{% endif %}</header>
+ {% if editable %}
+ <div class="grid2">
+  <label>Name<input type="text" data-f="name" data-key="sets.{{ st.code }}.name" value="{{ st.name }}"></label>
+  <div data-key="sets.{{ st.code }}.times_of_day"><span>Times of day</span><br>{% for t in times_of_day %}<label style="display:inline-flex;gap:.3rem;margin-right:.7rem"><input type="checkbox" data-tod="{{ t }}" {{ 'checked' if t in st.times_of_day }}>{{ t }}</label>{% endfor %}</div>
+ </div>
+ <label>Description<textarea rows="2" data-f="description" data-key="sets.{{ st.code }}.description">{{ st.description }}</textarea></label>
+ <div hidden data-note-box><label>What should change in this set?<textarea rows="2" data-note></textarea></label></div>
+ {% else %}<p>{{ st.description }}</p>{% endif %}
+</section>
+{% endfor %}
+</div>
+
+<h2>Wardrobe</h2>
+{% if editable %}<div class="actions"><button type="button" class="quiet" data-group-toggle="wardrobe">Regenerate all outfits…</button></div>
+<div class="rowcard regen" data-group-note="wardrobe" hidden><label>Feedback for every outfit<textarea rows="2" data-note placeholder="What should change across all the outfits?"></textarea></label></div>{% endif %}
+<div id="outfits">
+{% for c in cast.characters %}
+<div data-outfit-group="{{ c.code }}"><h3>{{ c.code }} {{ c.name }}</h3>
+{% for o in cast.outfits if o.character_code == c.code %}
+<section class="rowcard" data-kind="outfit" data-char="{{ c.code }}" data-code="{{ o.code }}">
+ <header><strong>{{ o.code }}</strong><span class="sp"></span>{% if editable %}<label><input type="checkbox" data-regen> Regenerate</label><button type="button" class="quiet" data-remove>Remove</button>{% endif %}</header>
+ {% if editable %}<label>Description (garments, colours, fabrics)<textarea rows="2" data-f="description" data-key="outfits.{{ c.code }}.{{ o.code }}.description">{{ o.description }}</textarea></label>
+ <div hidden data-note-box><label>What should change in this outfit?<textarea rows="2" data-note></textarea></label></div>
+ {% else %}<p>{{ o.description }}</p>{% endif %}
+</section>
+{% endfor %}
+{% if editable %}<button type="button" class="quiet" data-add-outfit="{{ c.code }}">Add an outfit for {{ c.name }}</button>{% endif %}</div>
+{% endfor %}
+</div>
+
+{% if editable %}
+<div class="sticky"><button type="button" id="save">Save changes</button><button type="button" class="quiet" id="send" disabled>Send regeneration (0)</button><span class="muted" id="status"></span>
+ <form method="post" action="/productions/{{ s.id }}/gate/2" style="margin-left:auto"><input type="hidden" name="section" value="cast"><button name="decision" value="approve" data-needs-saved data-confirm="Approve the characters, sets and wardrobe? They are locked, and the beat sheet and scripts are written from them next.">Approve and continue</button></form></div>
+
+<template id="t-char"><section class="rowcard" data-kind="character" data-code="" data-slot=""><header><strong>New</strong> <span class="nm"></span><span class="sp"></span><button type="button" class="quiet" data-remove>Remove</button></header>
+ <div class="grid2"><label>Name<input type="text" data-f="name" data-key="characters.new.name"></label><label>Role in the story<input type="text" data-f="role" data-key="characters.new.role"></label>
+ <label>Age<input type="number" data-f="age" data-key="characters.new.age" value="30" min="5" max="110"></label>
+ <label><span>Lead character</span><input type="checkbox" data-f="is_lead"></label><label><span>Speaks (has dialogue)</span><input type="checkbox" data-f="speaks" checked></label></div>
+ <label>Personality<textarea rows="2" data-f="personality" data-key="characters.new.personality"></textarea></label>
+ <label>How they talk<textarea rows="2" data-f="speech_style" data-key="characters.new.speech_style"></textarea></label>
+ <label>Visual description (35 to 80 words, appearance only)<textarea rows="3" data-f="visual_description" data-key="characters.new.visual_description"></textarea></label></section></template>
+<template id="t-set"><section class="rowcard" data-kind="set" data-code=""><header><strong>New</strong> <span class="nm"></span><span class="sp"></span><button type="button" class="quiet" data-remove>Remove</button></header>
+ <div class="grid2"><label>Name<input type="text" data-f="name" data-key="sets.new.name"></label>
+ <div data-key="sets.new.times_of_day"><span>Times of day</span><br>{% for t in times_of_day %}<label style="display:inline-flex;gap:.3rem;margin-right:.7rem"><input type="checkbox" data-tod="{{ t }}" {{ 'checked' if t == 'day' }}>{{ t }}</label>{% endfor %}</div></div>
+ <label>Description<textarea rows="2" data-f="description" data-key="sets.new.description"></textarea></label></section></template>
+<template id="t-outfit"><section class="rowcard" data-kind="outfit" data-char="" data-code=""><header><strong>New</strong><span class="sp"></span><button type="button" class="quiet" data-remove>Remove</button></header>
+ <label>Description (garments, colours, fabrics)<textarea rows="2" data-f="description" data-key="outfits.new.description"></textarea></label></section></template>
+
+<script>
+(function () {
+  var SID = "{{ s.id }}", GATE = "/productions/" + SID + "/gate/2";
+  var byId = function (i) { return document.getElementById(i); };
+  var banner = byId("banner"), sendBtn = byId("send"), status = byId("status");
+  window.mdDirty = false;
+
+  function say(text, cls) { banner.innerHTML = ""; if (!text) return; var d = document.createElement("div"); d.className = cls || "form-banner"; d.setAttribute("role", "alert"); d.textContent = text; banner.appendChild(d); d.scrollIntoView({ behavior: "smooth", block: "center" }); }
+  function clearFe() { document.querySelectorAll(".fe").forEach(function (n) { n.remove(); }); document.querySelectorAll("[aria-invalid]").forEach(function (n) { n.removeAttribute("aria-invalid"); }); }
+  function val(card, f) { var el = card.querySelector('[data-f="' + f + '"]'); if (!el) return undefined; return el.type === "checkbox" ? el.checked : el.value; }
+
+  function collect() {
+    var out = { characters: [], sets: [], outfits: [] };
+    document.querySelectorAll('[data-kind="character"]').forEach(function (c) {
+      var row = { code: c.dataset.code || null, remove: c.classList.contains("removed") };
+      ["name", "role", "age", "is_lead", "speaks", "personality", "speech_style", "visual_description"].forEach(function (f) { row[f] = val(c, f); });
+      out.characters.push(row);
+    });
+    document.querySelectorAll('[data-kind="set"]').forEach(function (c) {
+      var row = { code: c.dataset.code || null, remove: c.classList.contains("removed"), name: val(c, "name"), description: val(c, "description"), times_of_day: [] };
+      c.querySelectorAll("[data-tod]").forEach(function (b) { if (b.checked) row.times_of_day.push(b.dataset.tod); });
+      out.sets.push(row);
+    });
+    document.querySelectorAll('[data-kind="outfit"]').forEach(function (c) {
+      out.outfits.push({ character_code: c.dataset.char, code: c.dataset.code || null, remove: c.classList.contains("removed"), description: val(c, "description") });
+    });
+    return out;
+  }
+
+  function showFields(fields) {
+    clearFe(); var general = [];
+    Object.keys(fields || {}).forEach(function (k) {
+      var anchors = k === "_" ? [] : document.querySelectorAll('[data-key="' + k + '"]');
+      if (!anchors.length) { general = general.concat(fields[k]); return; }
+      anchors.forEach(function (a) {
+        a.setAttribute("aria-invalid", "true");
+        var box = document.createElement("div"); box.className = "fe"; box.textContent = fields[k].join(" "); (a.closest("label") || a).insertAdjacentElement("afterend", box);
+      });
+    });
+    var first = document.querySelector(".fe");
+    say(general.length ? general.join(" ") : (first ? "Some fields need your attention. Everything you entered is kept." : ""));
+    if (first && !general.length) first.scrollIntoView({ behavior: "smooth", block: "center" });
+  }
+
+  byId("save").addEventListener("click", function () {
+    say(""); clearFe(); status.textContent = "Saving…";
+    fetch("/productions/" + SID + "/story/cast/save", { method: "POST", headers: { "Content-Type": "application/json", Accept: "application/json" }, credentials: "same-origin", body: JSON.stringify(collect()) })
+      .then(function (r) { return r.json().then(function (d) { return { r: r, d: d }; }); })
+      .then(function (x) { status.textContent = ""; if (x.r.ok) { window.mdDirty = false; location.href = location.pathname + "?saved=1"; } else showFields((x.d || {}).fields); })
+      .catch(function () { status.textContent = ""; say("The server could not be reached. Nothing was lost; please try again."); });
+  });
+
+  // ---- adding, removing, regenerating
+  function add(tplId, host, setup) { var n = byId(tplId).content.firstElementChild.cloneNode(true); (setup || function () {})(n); host.appendChild(n); window.mdDirty = true; return n; }
+  byId("add-char").addEventListener("click", function () { add("t-char", byId("chars")); });
+  byId("add-set").addEventListener("click", function () { add("t-set", byId("sets")); });
+  document.querySelectorAll("[data-add-outfit]").forEach(function (b) {
+    b.addEventListener("click", function () { add("t-outfit", b.parentNode, function (n) { n.dataset.char = b.dataset.addOutfit; }); b.parentNode.appendChild(b); });
+  });
+  document.addEventListener("click", function (ev) {
+    var rm = ev.target.closest("[data-remove]");
+    if (rm) {
+      var card = rm.closest(".rowcard");
+      if (!card.dataset.code) { card.remove(); window.mdDirty = true; return; }       // a row that was never saved just disappears
+      card.classList.toggle("removed"); rm.textContent = card.classList.contains("removed") ? "Undo remove" : "Remove"; window.mdDirty = true; return;
+    }
+    var g = ev.target.closest("[data-group-toggle]");
+    if (g) { var box = document.querySelector('[data-group-note="' + g.dataset.groupToggle + '"]'); box.hidden = !box.hidden; if (!box.hidden) box.querySelector("textarea").focus(); count(); }
+  });
+  document.addEventListener("change", function (ev) {
+    if (ev.target.matches("[data-regen]")) { var card = ev.target.closest(".rowcard"); card.querySelector("[data-note-box]").hidden = !ev.target.checked; card.classList.toggle("regen", ev.target.checked); count(); }
+    else if (ev.target.closest(".rowcard,fieldset") && !ev.target.matches("[data-note]")) window.mdDirty = true;
+  });
+  document.addEventListener("input", function (ev) {
+    if (ev.target.matches("[data-note]")) count();
+    else if (ev.target.closest(".rowcard") && !ev.target.matches("[data-regen]")) window.mdDirty = true;       // ticking Regenerate is not an edit
+  });
+
+  function requested() {
+    var items = [], groups = [];
+    document.querySelectorAll("[data-group-note]").forEach(function (b) { var t = b.querySelector("textarea").value.trim(); if (!b.hidden && t) groups.push({ type: b.dataset.groupNote, feedback: t }); });
+    document.querySelectorAll(".rowcard").forEach(function (c) {
+      var cb = c.querySelector("[data-regen]"); if (!cb || !cb.checked || !c.dataset.code) return;
+      var t = c.querySelector("[data-note-box] textarea").value.trim(); if (!t) return;
+      var item = { type: c.dataset.kind, code: c.dataset.code, feedback: t }; if (c.dataset.kind === "outfit") item.character_code = c.dataset.char; items.push(item);
+    });
+    return { items: items, groups: groups };
+  }
+  function count() { var r = requested(), n = r.items.length + r.groups.length; sendBtn.textContent = "Send regeneration (" + n + ")"; sendBtn.disabled = n === 0; }
+
+  sendBtn.addEventListener("click", function () {
+    if (window.mdDirty) { say("You have changes that are not saved yet. Save them first, then send the regeneration."); return; }
+    var r = requested();
+    md.confirmThen("Send " + r.items.length + " row(s) and " + r.groups.length + " group(s) to the model in one call? The rows are written again with the cast as it is now as context, and you will be asked to approve this section again.", function () {
+      var body = new URLSearchParams({ section: "cast", decision: "regenerate", regen: JSON.stringify(r) });
+      fetch(GATE, { method: "POST", body: body, headers: { Accept: "application/json" }, credentials: "same-origin" })
+        .then(function (resp) { if (resp.redirected) { location.href = resp.url; return; } return resp.json().then(function (d) { say(d.detail || "Something went wrong."); }); })
+        .catch(function () { say("The server could not be reached. Nothing was lost; please try again."); });
+    });
+  });
+  count();
+})();
+</script>
+{% endif %}
+{% if state == 'done' %}<p class="muted">Approved. This section is locked.</p>{% endif %}
+{% endif %}
+{% endblock %}

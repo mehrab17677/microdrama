@@ -481,20 +481,28 @@ def persist_beats(series_id, beats: list[EpisodeBeat]) -> None:
                          (series_id, b.number, "pilot" if b.number <= 3 else "full", Jsonb(b.model_dump())))
 
 
-def persist_script(series_id, episode_id, script: EpisodeScript) -> None:
+def persist_script(series_id, episode_id, script: EpisodeScript, conn=None) -> None:
+    """Replace the episode's dialogue lines and script. A caller that holds a connection (and a lock on the series) passes it."""
     chars = {r["code"]: r["id"] for r in db.fetch_all("select id, code from characters where series_id = %s", (series_id,))}
-    with db.transaction() as conn:
-        conn.execute("delete from dialogue_lines where episode_id = %s", (episode_id,))
+
+    def write(c) -> None:
+        c.execute("delete from dialogue_lines where episode_id = %s", (episode_id,))
         idx = 0
         for sc in script.scenes:
             for line in sc.lines:
-                conn.execute("insert into dialogue_lines (series_id, episode_id, idx, character_id, text, emotion) values (%s, %s, %s, %s, %s, %s)",
-                             (series_id, episode_id, idx, chars[line.character_code], line.text.strip(), line.emotion.strip()))
+                c.execute("insert into dialogue_lines (series_id, episode_id, idx, character_id, text, emotion) values (%s, %s, %s, %s, %s, %s)",
+                          (series_id, episode_id, idx, chars[line.character_code], line.text.strip(), line.emotion.strip()))
                 idx += 1
         for p in script.pronunciations:
-            conn.execute("insert into pronunciations (series_id, term, spoken_as) values (%s, %s, %s)"
-                         " on conflict (series_id, term) do update set spoken_as = excluded.spoken_as", (series_id, p.term, p.spoken_as))
-        conn.execute("update episodes set script = %s, status = 'scripted' where id = %s", (Jsonb(script.model_dump()), episode_id))
+            c.execute("insert into pronunciations (series_id, term, spoken_as) values (%s, %s, %s)"
+                      " on conflict (series_id, term) do update set spoken_as = excluded.spoken_as", (series_id, p.term, p.spoken_as))
+        c.execute("update episodes set script = %s, status = 'scripted' where id = %s", (Jsonb(script.model_dump()), episode_id))
+
+    if conn is not None:
+        write(conn)
+        return
+    with db.transaction() as c:
+        write(c)
 
 
 def load_scripts(series_id) -> dict[int, EpisodeScript]:

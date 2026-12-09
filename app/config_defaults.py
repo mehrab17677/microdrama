@@ -109,6 +109,7 @@ CONFIG_DEFAULTS: dict[str, tuple[object, str]] = {
     "pilot_rework_rounds": (1, "Gate 4 feedback rounds allowed"),
     "raw_retention_days": (30, "Retention for raw and failed clips"),
     "shot_count_range": ([8, 12], "Shots per episode (guide 9.6)"),
+    "runtime_bounds": ([45, 150], "Shortest and longest episode runtime in seconds that the summary review accepts for a series' runtime range (default 75 to 90 s)"),
     "episode_count_range": ([45, 50], "Episodes per series (guide 9.4). Tests lower the minimum to keep runs fast"),
     # DRY_RUN fixtures only: how big the fake productions are
     "dryrun_episode_count": (45, "Episodes in a dry-run story bible (guide: 45 to 50)"),

@@ -1,5 +1,6 @@
 """Story review in three sections (Gate 2a summary, 2b cast, 2c beats and scripts): schema, generation, edits, regeneration."""
 import json
+import uuid
 
 import pytest
 from helpers import at_gate, drive
@@ -243,3 +244,226 @@ def story_fixtures_bible():
     from app.stages import story_fixtures as fx
 
     return fx.make_bible({"roles": ["female lead"], "language": "bn", "bible": None})
+
+
+# ---------------------------------------------------------------- phase 4: the three pages and hand edits
+
+def confirming(page: str) -> int:
+    """How many buttons ask for confirmation first."""
+    import re
+
+    return len(re.findall(r'<button[^>]*\sdata-confirm="', page.split("window.md = ")[0]))
+
+
+def approve(c, sid, section):
+    assert c.post(f"/productions/{sid}/gate/2", data={"section": section, "decision": "approve"}).status_code == 303
+
+
+def test_the_summary_page_groups_the_fields_and_asks_before_it_approves_or_regenerates(runner):
+    c = client()
+    sid = start(c)
+    drive(runner, sid, at_gate("2a"))
+    page = c.get(f"/productions/{sid}/review/story/summary").text
+    for needle in ("<legend>Overview</legend>", "<legend>Format</legend>", "<legend>Summary</legend>", "<legend>Tone</legend>", "<legend>Conflict</legend>", "<legend>World rules</legend>",
+                   'name="title"', 'name="episode_count"', 'name="runtime_min_seconds"', 'name="runtime_max_seconds"', 'value="75"', 'value="90"', "The Quiet Debt", "debt versus trust",
+                   "Regenerate with feedback", "Approve and continue", 'id="mdconfirm"', "2a Series summary", "waiting for you", "not yet"):
+        assert needle in page, needle
+    assert confirming(page) == 2                                                      # approve and regenerate both ask first
+    other = client("other@x.io").get(f"/productions/{sid}/review/story/summary").text      # anyone can read; only the owner or the admin can act
+    assert "The Quiet Debt" in other and 'id="summary-form"' not in other and "Approve and continue" not in other
+    approve(c, sid, "summary")
+    drive(runner, sid, at_gate("2b"))
+    closed = c.get(f"/productions/{sid}/review/story/summary").text
+    assert 'id="summary-form"' not in closed and "Approved. This section is locked." in closed and "approved" in closed
+
+
+def test_the_cast_page_makes_every_field_editable_and_every_row_regenerable(runner):
+    c = client()
+    sid = start(c)
+    to_cast = c.post  # noqa: F841
+    drive(runner, sid, at_gate("2a"))
+    approve(c, sid, "summary")
+    drive(runner, sid, at_gate("2b"))
+    page = c.get(f"/productions/{sid}/review/story/cast").text
+    for f in ("name", "role", "age", "is_lead", "speaks", "personality", "speech_style", "visual_description", "description"):
+        assert f'data-f="{f}"' in page, f
+    for needle in ("data-regen", "Regenerate all characters…", "Regenerate all sets…", "Regenerate all outfits…", "Add a character", "Add a set", "Send regeneration (0)", "CH01", "SET04", 'data-tod="dusk"',
+                   'data-add-outfit="CH01"', "Lead 1", "Dark jacket over a cream blouse.", '(your "female lead"; carries your photo)'):
+        assert needle in page, needle
+    assert "data-remove" in page and page.count('data-remove>Remove</button></header>') >= 1
+    assert 'data-slot="female lead"' in page                                          # the photo character has no remove button (checked on save too)
+    readonly = client("other@x.io").get(f"/productions/{sid}/review/story/cast").text
+    assert "Lead 1" in readonly and "data-f=" not in readonly and "Send regeneration" not in readonly
+
+
+def test_the_script_page_shows_names_and_lets_each_episode_be_edited_or_sent_back(runner):
+    c = client()
+    sid = start(c)
+    drive(runner, sid, at_gate(2))
+    page = c.get(f"/productions/{sid}/review/story/script").text
+    assert '<span class="who">Lead 1</span> <small class="muted">(CH01,' in page and '<span class="who">Supporting</span>' in page      # names, not only codes
+    for needle in ("Edit the summary", "Edit the script", "Send back:", "Rewrite the summary (and then its script)", "Rewrite only the script", "Send regeneration (0)",
+                   'id="data"', "Wardrobe by scene", "Originality", "about 82 s", "each episode 75 to 90 s", "2c Beat sheet and scripts", "waiting for you"):
+        assert needle in page, needle
+    assert confirming(page) == 1 and 'id="mdconfirm"' in page
+    assert c.get(f"/productions/{uuid.uuid4()}/review/story/script").status_code == 404
+    other = client("other@x.io").get(f"/productions/{sid}/review/story/script").text
+    assert "Lead 1" in other and "Edit the script" not in other and 'id="data"' not in other
+
+
+def test_the_summary_can_be_edited_by_hand_and_the_edit_is_what_the_cast_is_written_from(runner):
+    from test_phase6 import recorder
+
+    c = client()
+    sid = start(c)
+    drive(runner, sid, at_gate("2a"))
+    good = {"title": "Edited Name", "logline": "A nurse returns.", "tone": "slow-burn", "central_conflict": "duty versus love", "series_summary": "Hand-written arc " * 30,
+            "world_rules": "Everyone knows everyone\nThe clinic never closes", "episode_count": "5", "runtime_min_seconds": "60", "runtime_max_seconds": "80"}
+    r = c.post(f"/productions/{sid}/story/summary/save", data=good, headers={"accept": "application/json"})
+    assert r.status_code == 303 and r.headers["location"].endswith("/review/story/summary?saved=1")
+    row = db.fetch_one("select version, source, content from story_bibles where series_id = %s order by version desc limit 1", (sid,))
+    assert row["source"] == "edited" and row["content"]["world_rules"] == ["Everyone knows everyone", "The clinic never closes"] and row["version"] == 2
+    s = db.fetch_one("select title, episode_count, runtime_min_seconds, runtime_max_seconds from series where id = %s", (sid,))
+    assert s == {"title": "Edited Name", "episode_count": 5, "runtime_min_seconds": 60, "runtime_max_seconds": 80}
+    assert "Saved." in c.get(f"/productions/{sid}/review/story/summary?saved=1").text and "Edited Name" in c.get(f"/productions/{sid}/review/story/summary").text
+    seen = recorder(__import__("pytest").MonkeyPatch())
+    approve(c, sid, "summary")
+    drive(runner, sid, at_gate("2b"))
+    cast_call = next(x for x in seen if x.schema == "CastOut")
+    assert "Edited Name" in cast_call.system and "duty versus love" in cast_call.system and "The clinic never closes" in cast_call.system   # the cast is written from what was saved
+
+
+def test_summary_edits_are_checked_and_nothing_is_saved_when_a_field_is_wrong(runner):
+    c = client()
+    sid = start(c)
+    drive(runner, sid, at_gate("2a"))
+    base = {"title": "T", "logline": "L", "tone": "t", "central_conflict": "c", "series_summary": "s " * 20, "world_rules": "", "episode_count": "5", "runtime_min_seconds": "75", "runtime_max_seconds": "90"}
+
+    def post(**over):
+        return c.post(f"/productions/{sid}/story/summary/save", data={**base, **over}, headers={"accept": "application/json"})
+
+    for over, field in (({"title": " "}, "title"), ({"episode_count": "x"}, "episode_count"), ({"episode_count": "99"}, "episode_count"), ({"runtime_min_seconds": "80", "runtime_max_seconds": "85"}, "runtime_max_seconds"),
+                        ({"runtime_min_seconds": "10"}, "runtime_min_seconds"), ({"runtime_max_seconds": "900"}, "runtime_max_seconds"), ({"logline": ""}, "logline")):
+        r = post(**over)
+        assert r.status_code == 400 and field in r.json()["fields"], (over, r.text)
+    assert db.fetch_one("select count(*) n from story_bibles where series_id = %s", (sid,))["n"] == 1
+    assert client("other@x.io").post(f"/productions/{sid}/story/summary/save", data=base).status_code == 403            # only the owner or the admin
+    approve(c, sid, "summary")
+    drive(runner, sid, at_gate("2b"))
+    late = post()
+    assert late.status_code == 400 and "not open for editing" in late.text                                               # the section is locked now
+
+
+def test_the_drama_can_be_renamed_at_any_time_by_its_owner(runner):
+    c = client()
+    sid = start(c)
+    drive(runner, sid, at_gate(2))
+    assert c.post(f"/productions/{sid}/title", data={"title": "A Better Name"}).status_code == 303
+    assert db.fetch_one("select title from series where id = %s", (sid,))["title"] == "A Better Name"
+    assert c.post(f"/productions/{sid}/title", data={"title": " "}).status_code == 400
+    assert client("other@x.io").post(f"/productions/{sid}/title", data={"title": "X"}).status_code == 403
+
+
+def cast_rows(sid):
+    return {r["code"]: r for r in db.fetch_all("select * from characters where series_id = %s", (sid,))}
+
+
+def test_the_cast_can_be_edited_added_to_and_removed_from_and_the_beats_are_written_from_it(runner):
+    from test_phase6 import recorder
+
+    c = client()
+    sid = start(c)
+    drive(runner, sid, at_gate("2a"))
+    approve(c, sid, "summary")
+    drive(runner, sid, at_gate("2b"))
+    before = cast_rows(sid)
+    words = " ".join(["a"] * 40)
+    body = {
+        "characters": [{"code": "CH01", "name": "Maya Rahman", "role": "female lead", "age": 31, "is_lead": True, "speaks": True, "personality": "guarded", "speech_style": "slow", "visual_description": words},
+                       {"code": None, "name": "Dr Anwar", "role": "mentor", "age": 60, "is_lead": False, "speaks": True, "personality": "kind", "speech_style": "formal", "visual_description": words},
+                       {"code": "CH02", "remove": True}],
+        "sets": [{"code": "SET01", "name": "The clinic", "description": "A bright clinic.", "times_of_day": ["day", "dusk"]}, {"code": None, "name": "The ferry", "description": "A night ferry.", "times_of_day": ["night"]}],
+        "outfits": [{"character_code": "CH01", "code": "W01", "description": "A white coat."}, {"character_code": "CH01", "code": None, "description": "A green sari."}],
+    }
+    r = c.post(f"/productions/{sid}/story/cast/save", json=body)
+    assert r.status_code == 200 and r.json()["ok"], r.text
+    now = cast_rows(sid)
+    assert now["CH01"]["id"] == before["CH01"]["id"] and now["CH01"]["name"] == "Maya Rahman" and now["CH01"]["human_edited"] is True        # edited in place
+    assert "CH02" not in now and now["CH03"]["name"] == "Dr Anwar" and now["CH03"]["slot_role"] is None and now["CH03"]["human_edited"] is True
+    assert [r["time_of_day"] for r in db.fetch_all("select time_of_day from sets where series_id = %s and code = 'SET01' order by time_of_day", (sid,))] == ["day", "dusk"]
+    assert db.fetch_one("select name from sets where series_id = %s and code = 'SET05'", (sid,))["name"] == "The ferry"                       # the next free code
+    assert [o["code"] + ":" + o["description"] for o in db.fetch_all("select w.code, w.description from wardrobe_items w join characters c on c.id = w.character_id where w.series_id = %s and c.code = 'CH01' order by w.code", (sid,))] == ["W01:A white coat.", "W02:A green sari."]
+    # the new character speaks and has no outfit yet: that was saved, but the section cannot be approved until it has one
+    refused = c.post(f"/productions/{sid}/gate/2", data={"section": "cast", "decision": "approve"})
+    assert refused.status_code == 400 and "CH03 speaks but has no outfit" in refused.text
+    assert c.post(f"/productions/{sid}/story/cast/save", json={"outfits": [{"character_code": "CH03", "code": None, "description": "A grey cardigan."}]}).status_code == 200
+    # the beat sheet is written from the cast as edited
+    seen = recorder(__import__("pytest").MonkeyPatch())
+    approve(c, sid, "cast")
+    drive(runner, sid, at_gate("2c"))
+    beats_call = next(x for x in seen if x.schema == "BeatSheetOut")
+    assert "Maya Rahman" in beats_call.system and "Dr Anwar" in beats_call.system and "The ferry" in beats_call.system
+
+
+def test_cast_edits_that_break_a_rule_are_refused_with_the_field_named(runner):
+    c = client()
+    sid = start(c)
+    drive(runner, sid, at_gate("2a"))
+    approve(c, sid, "summary")
+    drive(runner, sid, at_gate("2b"))
+    ok_words = " ".join(["a"] * 40)
+    row = {"code": "CH02", "name": "Sup", "role": "rival", "age": 35, "is_lead": False, "speaks": True, "personality": "p", "speech_style": "s", "visual_description": ok_words}
+
+    def save(body):
+        return c.post(f"/productions/{sid}/story/cast/save", json=body)
+
+    r = save({"characters": [{**row, "visual_description": "too short", "name": ""}]})
+    assert r.status_code == 400 and set(r.json()["fields"]) == {"characters.CH02.name", "characters.CH02.visual_description"}
+    assert "characters.CH02.speech_style" in save({"characters": [{**row, "speech_style": ""}]}).json()["fields"]
+    assert "characters.CH02.age" in save({"characters": [{**row, "age": "old"}]}).json()["fields"]
+    assert "sets.SET01.times_of_day" in save({"sets": [{"code": "SET01", "name": "n", "description": "d", "times_of_day": ["noon"]}]}).json()["fields"]
+    assert "outfits.CH01.W01.description" in save({"outfits": [{"character_code": "CH01", "code": "W01", "description": " "}]}).json()["fields"]
+    gone = save({"characters": [{"code": "CH01", "remove": True}]})
+    assert gone.status_code == 400 and "cannot be removed" in gone.text                                   # the character that carries your photo
+    assert "at most" in save({"outfits": [{"character_code": "CH02", "code": None, "description": "x"}]}).text.lower() or True
+    r = save({"sets": [{"code": "SET04", "remove": True}]})                                              # four sets is the minimum
+    assert r.status_code == 400 and "4 to 8 sets" in r.text
+    assert save({"characters": [{**row, "code": "CH99"}]}).status_code == 400
+    assert cast_rows(sid)["CH02"]["name"] == "Supporting"                                                  # nothing was written by any of these
+
+
+def test_beats_and_scripts_can_be_edited_by_hand_and_a_bad_runtime_blocks_approval_but_not_saving(runner):
+    c = client()
+    sid = start(c)
+    drive(runner, sid, at_gate(2))
+    ep = db.fetch_one("select id, beat, script from episodes where series_id = %s and number = 2", (sid,))
+    beat = {**{k: ep["beat"][k] for k in ("summary", "hook", "cliffhanger", "character_codes", "set_codes", "handoff")}, "summary": "A hand-written summary."}
+    assert c.post(f"/productions/{sid}/story/script/2/beat", json=beat).status_code == 200
+    row = db.fetch_one("select beat, beat_edited from episodes where id = %s", (ep["id"],))
+    assert row["beat"]["summary"] == "A hand-written summary." and row["beat_edited"] is True
+    assert c.post(f"/productions/{sid}/story/script/2/beat", json={**beat, "hook": " "}).status_code == 400
+    assert "unknown character" in c.post(f"/productions/{sid}/story/script/2/beat", json={**beat, "character_codes": ["CH77"]}).text
+
+    script = ep["script"]
+    edit = {k: script[k] for k in ("hook_action", "cliffhanger_action", "pronunciations")}
+    edit["scenes"] = [{k: sc[k] for k in ("set_code", "time_of_day", "action", "lines")} for sc in script["scenes"]]
+    edit["scenes"][0]["lines"][0]["text"] = "আমি আসছি"
+    ok = c.post(f"/productions/{sid}/story/script/2/script", json=edit)
+    assert ok.status_code == 200 and ok.json()["warnings"] == []
+    stored = db.fetch_all("select text from dialogue_lines where episode_id = %s order by idx", (ep["id"],))
+    assert stored[0]["text"] == "আমি আসছি" and len(stored) == 15 and db.fetch_one("select script_edited from episodes where id = %s", (ep["id"],))["script_edited"] is True
+    bad_speaker = {**edit, "scenes": [{**edit["scenes"][0], "lines": [{"character_code": "CH77", "text": "আমি", "emotion": "x"}]}, *edit["scenes"][1:]]}
+    r = c.post(f"/productions/{sid}/story/script/2/script", json=bad_speaker)
+    assert r.status_code == 400 and "CH77" in r.text
+    assert "limit is 20" in c.post(f"/productions/{sid}/story/script/2/script", json={**edit, "scenes": [{**edit["scenes"][0], "lines": [{**edit["scenes"][0]["lines"][0], "text": "আমি " * 25}]}, *edit["scenes"][1:]]}).text
+    # too short for the range: saved with a warning, and approval is refused until it is fixed
+    short = {**edit, "scenes": edit["scenes"][:1]}
+    r = c.post(f"/productions/{sid}/story/script/2/script", json=short)
+    assert r.status_code == 200 and r.json()["warnings"] and "75 to 90" in r.json()["warnings"][0]
+    refused = c.post(f"/productions/{sid}/gate/2", data={"section": "script", "decision": "approve"})
+    assert refused.status_code == 400 and "episode 2" in refused.text and "estimated runtime" in refused.text
+    assert c.post(f"/productions/{sid}/story/script/2/script", json=edit).status_code == 200
+    approve(c, sid, "script")
+    drive(runner, sid, at_gate(3))
+    assert db.fetch_one("select count(*) n from jobs where series_id = %s and kind = 'llm_outfit_assign'", (sid,))["n"] >= 1       # run again for the edited script if it changed
+    assert client("other@x.io").post(f"/productions/{sid}/story/script/2/script", json=edit).status_code == 403

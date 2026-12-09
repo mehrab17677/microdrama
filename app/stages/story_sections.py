@@ -107,14 +107,20 @@ def validate_summary(summary: SeriesSummary, terms: list[str]) -> list[str]:
     return problems
 
 
-def persist_summary(series_id, summary: SeriesSummary, source: str = "generated", user_id=None) -> int:
-    """A new bible version holding the series-level fields; the series title and episode count follow. Returns the version."""
-    with db.transaction() as conn:
-        version = conn.execute("select coalesce(max(version), 0) + 1 v from story_bibles where series_id = %s", (series_id,)).fetchone()["v"]
-        conn.execute("insert into story_bibles (series_id, version, content, series_summary, source, edited_by) values (%s, %s, %s, %s, %s, %s)",
-                     (series_id, version, Jsonb(summary.model_dump()), summary.series_summary, source, user_id))
-        common.set_series(series_id, conn=conn, title=summary.title.strip()[:200], episode_count=summary.episode_count)
-    return version
+def persist_summary(series_id, summary: SeriesSummary, source: str = "generated", user_id=None, conn=None) -> int:
+    """A new bible version holding the series-level fields; the series title and episode count follow. Returns the version.
+    A caller that holds the series row lock passes its own connection (a second connection would wait for that lock)."""
+    def write(c) -> int:
+        version = c.execute("select coalesce(max(version), 0) + 1 v from story_bibles where series_id = %s", (series_id,)).fetchone()["v"]
+        c.execute("insert into story_bibles (series_id, version, content, series_summary, source, edited_by) values (%s, %s, %s, %s, %s, %s)",
+                  (series_id, version, Jsonb(summary.model_dump()), summary.series_summary, source, user_id))
+        common.set_series(series_id, conn=c, title=summary.title.strip()[:200], episode_count=summary.episode_count)
+        return version
+
+    if conn is not None:
+        return write(conn)
+    with db.transaction() as c:
+        return write(c)
 
 
 # ------------------------------------------------------------------ cast, sets, outfits (2b)
@@ -136,7 +142,8 @@ def cast_snapshot(series_id) -> dict:
     }
 
 
-def validate_outfits(items: list[OutfitOut], characters: list[CharacterDef]) -> list[str]:
+def validate_outfits(items: list[OutfitOut], characters: list[CharacterDef], require_for_speakers: bool = True) -> list[str]:
+    """Outfit rules. `require_for_speakers` is off while a reviewer is still building the cast (a new character is saved first, its outfit added next); approval checks it."""
     problems: list[str] = []
     chars = {c.code: c for c in characters}
     per: dict[str, list[OutfitOut]] = {}
@@ -155,7 +162,7 @@ def validate_outfits(items: list[OutfitOut], characters: list[CharacterDef]) -> 
         if len(set(codes)) != len(codes):
             problems.append(f"{code} reuses an outfit code")
     for c in characters:
-        if c.speaks and c.code not in per:
+        if require_for_speakers and c.speaks and c.code not in per:
             problems.append(f"{c.code} speaks but has no outfit")
     return problems
 

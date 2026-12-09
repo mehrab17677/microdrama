@@ -548,23 +548,6 @@ def test_regenerating_one_script_sends_the_current_script_and_the_feedback_and_r
     assert len([x for x in seen if x.schema == "ContinuityReport"]) == 1
 
 
-def test_the_review_page(runner):
-    c = client()
-    sid = start(c)
-    assert client("other@x.io").get(f"/productions/{sid}/review/story").status_code == 200
-    assert "not written yet" in c.get(f"/productions/{sid}/review/story").text
-    drive(runner, sid, at_gate(2))
-    page = c.get(f"/productions/{sid}/review/story")
-    for needle in ("The Quiet Debt", "A woman returns to settle an old debt.", "CH01", "SET01", "Dark jacket over a cream blouse.", "Passed.", "Episode 3", "A letter arrives.",
-                   "Approve the story", "scene"):
-        assert needle in page.text, needle
-    assert "Approve the story" not in client("other@x.io").get(f"/productions/{sid}/review/story").text      # only deciders see the controls
-    assert "Review the story" in c.get(f"/productions/{sid}").text
-    assert c.get(f"/productions/{uuid.uuid4()}/review/story").status_code == 404
-    assert gate(c, sid, 2, decision="approve").status_code == 303
-    assert "Approve the story" not in c.get(f"/productions/{sid}/review/story").text                           # the gate is closed now
-
-
 def test_a_beat_chunk_that_stops_early_keeps_its_valid_start_and_asks_only_for_the_rest(env, monkeypatch):
     sid = start(client())
     build_cast(sid)

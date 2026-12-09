@@ -2,6 +2,8 @@
 {% block bodyattrs %} data-production="{{ s.id }}"{% endblock %}
 {% block body %}<div id="live" data-status="{{ s.status }}" data-stage="{{ s.current_stage }}" data-running="{{ 1 if progress.running else 0 }}">
 <h1>{{ s.title or '(untitled)' }}</h1>
+{% if can_decide %}<details style="margin:-.5rem 0 .75rem"><summary class="muted" style="cursor:pointer;font-size:.85rem">Rename</summary>
+<form class="stack" method="post" action="/productions/{{ s.id }}/title" style="max-width:26rem;margin-top:.4rem"><label>Drama title<input name="title" value="{{ s.title }}" maxlength="200" required></label><div><button>Save the title</button></div></form></details>{% endif %}
 <p>{{ s.category }} · {{ s.language }} · owner {{ s.owner_name }}</p>
 <p><strong>Status:</strong> {{ s.status|replace('_', ' ') }} · <strong>Stage:</strong> {{ stage_label(s.current_stage) }}{% if s.batch %} · batch {{ s.batch }}{% endif %}</p>
 

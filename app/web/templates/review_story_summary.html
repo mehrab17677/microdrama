@@ -1,0 +1,68 @@
+{% extends "base.html" %}{% block title %}Series summary{% endblock %}
+{% block bodyattrs %} data-production="{{ s.id }}"{% endblock %}
+{% block body %}
+<h1>{{ s.title or '(untitled)' }}</h1>
+<p><a href="/productions/{{ s.id }}">← Production</a> · {{ s.category }} · {{ s.language }}</p>
+{% include "_story_tabs.html" %}
+{% if saved %}<div class="ok">Saved. The characters, sets and wardrobe are written from this version once you approve it.</div>{% endif %}
+{% if not summary %}<p>The series summary is not written yet. This page refreshes when it is ready.</p>
+{% else %}
+{% if working %}<p class="muted">Writing again from your feedback… this page refreshes when it is ready.</p>{% endif %}
+{% if editable %}
+<p class="muted">Edit any field and save, or send one piece of feedback to have the summary written again. Whatever you save is what the next section is written from.</p>
+<form class="stack wide" id="summary-form" data-inline method="post" action="/productions/{{ s.id }}/story/summary/save">
+ <fieldset><legend>Overview</legend>
+  <label>Drama title<input name="title" value="{{ summary.title }}" maxlength="200"></label>
+  <label>Logline (one sentence that sells the premise)<textarea name="logline" rows="2">{{ summary.logline }}</textarea></label>
+ </fieldset>
+ <fieldset><legend>Format</legend>
+  <div class="grid2">
+   <label>Number of episodes ({{ episode_range[0] }} to {{ episode_range[1] }})<input type="number" name="episode_count" value="{{ summary.episode_count }}" min="{{ episode_range[0] }}" max="{{ episode_range[1] }}"></label>
+   <label>Shortest episode (seconds)<input type="number" name="runtime_min_seconds" value="{{ runtime[0]|int }}" min="{{ runtime_bounds[0] }}" max="{{ runtime_bounds[1] }}"></label>
+   <label>Longest episode (seconds)<input type="number" name="runtime_max_seconds" value="{{ runtime[1]|int }}" min="{{ runtime_bounds[0] }}" max="{{ runtime_bounds[1] }}"></label>
+  </div>
+  <p class="muted">Every episode is written and fitted to land inside this range. A range gives the edit room, so fewer episodes need a second try.</p>
+ </fieldset>
+ <fieldset><legend>Summary</legend>
+  <label>Series summary (the whole arc)<textarea name="series_summary" rows="12">{{ summary.series_summary }}</textarea></label>
+ </fieldset>
+ <fieldset><legend>Tone</legend>
+  <label>Tone<input name="tone" value="{{ summary.tone }}" maxlength="300"></label>
+ </fieldset>
+ <fieldset><legend>Conflict</legend>
+  <label>Central conflict<textarea name="central_conflict" rows="3">{{ summary.central_conflict }}</textarea></label>
+ </fieldset>
+ <fieldset><legend>World rules</legend>
+  <label>Facts about the setting every episode must respect (one per line)<textarea name="world_rules" rows="5">{{ summary.world_rules|join('\n') }}</textarea></label>
+ </fieldset>
+ <div class="actions"><button>Save changes</button><span class="muted" id="dirty-note"></span></div>
+</form>
+
+<h2>Your decision</h2>
+<form class="stack wide" method="post" action="/productions/{{ s.id }}/gate/2" id="regen-form">
+ <input type="hidden" name="section" value="summary">
+ <label>Feedback for a new version (the model sees the summary as it is now, with your feedback)<textarea name="notes" rows="3" required></textarea></label>
+ <div><button class="quiet" name="decision" value="regenerate" data-needs-saved data-confirm="Send your feedback to the model? The summary is written again, with the version saved now as context, and you will be asked to approve it again.">Regenerate with feedback</button></div>
+</form>
+<form class="stack wide" method="post" action="/productions/{{ s.id }}/gate/2" id="approve-form">
+ <input type="hidden" name="section" value="summary">
+ <div><button name="decision" value="approve" data-needs-saved data-confirm="Approve the series summary? It is locked, and the characters, sets and wardrobe are written from it next.">Approve and continue</button></div>
+</form>
+<script>
+(function () {
+  var f = document.getElementById("summary-form"), note = document.getElementById("dirty-note");
+  f.addEventListener("input", function () { window.mdDirty = true; note.textContent = "Unsaved changes"; });
+  f.addEventListener("submit", function () { window.mdDirty = false; });
+})();
+</script>
+{% else %}
+<fieldset><legend>Overview</legend><p><strong>{{ summary.title }}</strong></p><p>{{ summary.logline }}</p></fieldset>
+<fieldset><legend>Format</legend><p>{{ summary.episode_count }} episodes, each {{ runtime[0]|int }} to {{ runtime[1]|int }} seconds.</p></fieldset>
+<fieldset><legend>Summary</legend><p style="white-space:pre-wrap">{{ summary.series_summary }}</p></fieldset>
+<fieldset><legend>Tone</legend><p>{{ summary.tone }}</p></fieldset>
+<fieldset><legend>Conflict</legend><p>{{ summary.central_conflict }}</p></fieldset>
+{% if summary.world_rules %}<fieldset><legend>World rules</legend><ul>{% for r in summary.world_rules %}<li>{{ r }}</li>{% endfor %}</ul></fieldset>{% endif %}
+{% if state == 'done' %}<p class="muted">Approved. This section is locked.</p>{% endif %}
+{% endif %}
+{% endif %}
+{% endblock %}
