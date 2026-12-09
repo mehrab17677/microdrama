@@ -73,7 +73,7 @@ def test_two_lead_photos_make_two_labelled_references_and_the_supporting_cast_ne
     roles = sorted(x["role_label"] for x in db.fetch_all("select role_label from brief_refs where series_id = %s and kind = 'character'", (sid,)))
     assert roles == ["female lead", "male lead"]
     drive(runner, sid, at_gate(2))
-    slots = [c_["slot_role"] for c_ in db.fetch_one("select content from story_bibles where series_id = %s", (sid,))["content"]["characters"]]
+    slots = [r["slot_role"] for r in db.fetch_all("select slot_role from characters where series_id = %s order by code", (sid,))]
     assert sorted(x for x in slots if x) == ["female lead", "male lead"] and None in slots      # leads from photos, everyone else from the story
 
 
@@ -127,10 +127,10 @@ def test_the_production_page_and_dashboard_show_the_progress(runner):
 
 # ---------------------------------------------------------------- the writer gets a second chance on a rejected bible
 
-def _bible_calls(monkeypatch, sid, bad_times):
+def _cast_calls(monkeypatch, sid, bad_times):
     calls = []
     ctx = story.series_context(sid)
-    good = fx.make_bible(ctx)
+    good = fx.make_cast(ctx)
 
     def fake(role, system, messages, schema=None, images=None, fixture=None, cache_system=False):
         calls.append(messages)
@@ -143,22 +143,24 @@ def _bible_calls(monkeypatch, sid, bad_times):
     return calls
 
 
-def test_a_rejected_bible_is_corrected_once_inside_the_same_job(env, monkeypatch):
+def test_a_rejected_cast_is_corrected_once_inside_the_same_job(env, monkeypatch):
     sid = start(client(), data={"language": "en"})
-    calls = _bible_calls(monkeypatch, sid, bad_times=1)
-    result = H.llm_bible(job_for(sid, "llm_bible"))
+    H.llm_bible(job_for(sid, "llm_bible"))
+    calls = _cast_calls(monkeypatch, sid, bad_times=1)
+    result = H.llm_cast(job_for(sid, "llm_cast"))
     assert len(calls) == 2 and "rejected by the checks" in calls[1][-1]["content"] and "visual_description" in calls[1][-1]["content"]
     assert "rejected by the checks" not in calls[0][-1]["content"]
-    assert result["actual_cost"] == pytest.approx(0.02) and db.fetch_one("select 1 from story_bibles where series_id = %s", (sid,))
+    assert result["actual_cost"] == pytest.approx(0.02) and db.fetch_one("select 1 from characters where series_id = %s", (sid,))
 
 
-def test_a_bible_that_stays_wrong_fails_after_the_allowed_attempts(env, monkeypatch):
+def test_a_cast_that_stays_wrong_fails_after_the_allowed_attempts(env, monkeypatch):
     from app.jobs.errors import PermanentError
 
     sid = start(client(), data={"language": "en"})
-    calls = _bible_calls(monkeypatch, sid, bad_times=99)
+    H.llm_bible(job_for(sid, "llm_bible"))
+    calls = _cast_calls(monkeypatch, sid, bad_times=99)
     with pytest.raises(PermanentError, match="visual_description"):
-        H.llm_bible(job_for(sid, "llm_bible"))
+        H.llm_cast(job_for(sid, "llm_cast"))
     assert len(calls) == H.BIBLE_ATTEMPTS
 
 

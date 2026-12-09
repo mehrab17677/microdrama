@@ -436,7 +436,7 @@ def test_beat_sheet_errors_send_the_step_round_again_twice_at_most(runner):
 
     HANDLERS["llm_beats"] = SimpleNamespace(run=always_bad)
     sid2 = start(client())
-    drive(runner, sid2, is_status("failed"))
+    drive(runner, sid2, is_status("failed"), story=True)
     assert len(jobs_of(sid2, "llm_beats")) == 3
     assert "kept failing validation" in alerts_of("step_failed")[0]["message"]
 
@@ -465,31 +465,38 @@ def test_a_shot_list_that_breaks_the_rules_is_redone(runner):
 
 # ---------------------------------------------------------------- story and look rejections
 
-def test_rejecting_the_scripts_redoes_only_the_scripts(runner):
+def test_regenerating_scripts_redoes_only_the_chosen_scripts(runner):
     c = client()
     sid = start(c)
     drive(runner, sid, at_gate(2))
     assert len(jobs_of(sid, "llm_script")) == 5
-    assert gate(c, sid, 2, decision="reject", notes="tighter dialogue", target="scripts").status_code == 303
-    drive(runner, sid, at_gate(2))
-    assert len(jobs_of(sid, "llm_bible")) == 1 and len(jobs_of(sid, "llm_beats")) == 1       # untouched
+    regen = {"episodes": [{"number": 2, "what": "script", "feedback": "tighter dialogue"}, {"number": 4, "what": "script", "feedback": "tighter dialogue"}]}
+    assert gate(c, sid, 2, section="script", decision="regenerate", regen=json.dumps(regen)).status_code == 303
+    drive(runner, sid, at_gate("2c"))
+    assert all(len(jobs_of(sid, k)) == 1 for k in ("llm_bible", "llm_cast", "llm_wardrobe", "llm_beats"))       # untouched
     scripts = jobs_of(sid, "llm_script")
-    assert len(scripts) == 10 and {j["request"]["notes"] for j in scripts[5:]} == {"tighter dialogue"} and {j["request"]["rev"] for j in scripts[5:]} == {1}
+    assert len(scripts) == 7 and {j["request"]["episode"] for j in scripts[5:]} == {2, 4}
+    assert {j["request"]["feedback"] for j in scripts[5:]} == {"tighter dialogue"} and {j["request"]["rev"] for j in scripts[5:]} == {1}
     assert len(jobs_of(sid, "llm_continuity")) == 2 and len(jobs_of(sid, "llm_originality")) == 2
-    assert [d["decision"] for d in db.fetch_all("select decision from gate_decisions where series_id = %s and gate = 2 and section = 'script' order by round", (sid,))] == ["reject"]
+    assert [d["decision"] for d in db.fetch_all("select decision from gate_decisions where series_id = %s and gate = 2 and section = 'script' order by round", (sid,))] == ["regenerate"]
     assert gate(c, sid, 2, decision="approve").status_code == 303
     assert db.fetch_one("select count(*) n from gate_decisions where series_id = %s and gate = 2 and section = 'script'", (sid,))["n"] == 2
 
 
-def test_rejecting_the_bible_redoes_the_story_from_the_top(runner):
+def test_regenerating_the_summary_writes_it_again_and_waits_for_approval_again(runner):
     c = client()
     sid = start(c)
-    drive(runner, sid, at_gate(2))
-    gate(c, sid, 2, decision="reject", notes="a different cast", target="bible")
-    drive(runner, sid, at_gate(2))
-    assert len(jobs_of(sid, "llm_bible")) == 2 and len(jobs_of(sid, "llm_beats")) == 2 and len(jobs_of(sid, "llm_script")) == 10
-    assert jobs_of(sid, "llm_bible")[1]["request"]["notes"] == "a different cast"
+    drive(runner, sid, at_gate("2a"))
+    assert len(jobs_of(sid, "llm_bible")) == 1 and jobs_of(sid, "llm_cast") == [] and jobs_of(sid, "llm_beats") == []       # nothing after the summary has run
+    assert gate(c, sid, 2, section="summary", decision="regenerate").status_code == 400                                         # feedback is needed
+    assert gate(c, sid, 2, section="summary", decision="regenerate", notes="a different cast").status_code == 303
+    drive(runner, sid, at_gate("2a"))
+    bibles = jobs_of(sid, "llm_bible")
+    assert len(bibles) == 2 and bibles[1]["request"]["feedback"] == "a different cast" and bibles[1]["request"]["rev"] == 1
     assert db.fetch_one("select count(*) n from story_bibles where series_id = %s", (sid,))["n"] == 2
+    assert jobs_of(sid, "llm_cast") == []
+    drive(runner, sid, at_gate(2))                                                                                              # approving it opens the rest
+    assert len(jobs_of(sid, "llm_cast")) == 1 and len(jobs_of(sid, "llm_beats")) == 1
 
 
 def test_rejecting_the_look_redoes_only_the_listed_assets(runner):

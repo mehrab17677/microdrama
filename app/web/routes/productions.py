@@ -124,7 +124,10 @@ def review_story(request: Request, series_id: uuid.UUID, section: str = "", user
     section = section or open_section or "script"            # no section in the address: the open one, else the last
     if section not in STORY_SECTIONS:
         raise HTTPException(404, "Unknown story section.")
-    bible = db.fetch_one("select content, version from story_bibles where series_id = %s order by version desc limit 1", (series_id,))
+    from app.stages import story
+
+    view = story.bible_view(series_id)                       # the summary fields plus the cast and sets from their tables
+    bible = {"content": view.model_dump()} if view else None
     episodes = db.fetch_all("select number, batch, beat, script from episodes where series_id = %s order by number", (series_id,))
     wardrobe = db.fetch_all(
         "select c.code character_code, c.name, w.code, w.description, w.scenes from wardrobe_items w join characters c on c.id = w.character_id"
@@ -223,6 +226,7 @@ def decide_gate(
     redo: list[str] = Form(default=[]),
     image_model: str = Form(""),
     section: str = Form(""),
+    regen: str = Form(""),
 ):
     target = target or ",".join(redo)          # the review page sends one checkbox per asset to redo
     try:
@@ -232,8 +236,14 @@ def decide_gate(
     except ValueError:
         raise HTTPException(400, "voices must be a JSON object of character code to voice id.") from None
     try:
+        regen_map = json.loads(regen) if regen.strip() else {}
+        if not isinstance(regen_map, dict):
+            raise ValueError
+    except ValueError:
+        raise HTTPException(400, "regen must be a JSON object.") from None
+    try:
         with db.transaction() as conn:
-            decisions.decide_gate(conn, ctx["series"]["id"], ctx["user"]["id"], n, decision, notes, target, voice_map, story_text, image_model, section)
+            decisions.decide_gate(conn, ctx["series"]["id"], ctx["user"]["id"], n, decision, notes, target, voice_map, story_text, image_model, section, regen_map)
     except decisions.DecisionError as exc:
         _fail(exc)
     return RedirectResponse(f"/productions/{ctx['series']['id']}", status_code=303)

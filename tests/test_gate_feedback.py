@@ -1,4 +1,5 @@
 """Audit: what a person types at each gate reaches the model that redoes the work."""
+import json
 import uuid
 from types import SimpleNamespace
 
@@ -43,14 +44,37 @@ def test_gate_1_the_edited_story_is_what_the_story_check_reads(runner, monkeypat
     assert any(x.role == "writer" and "ZEPHYR_CONFLICT_MARKER" in x.text for x in seen)
 
 
-def test_gate_2_rejection_notes_reach_the_bible_the_beats_and_the_scripts(runner, monkeypatch):
+def test_gate_2_feedback_reaches_every_section_together_with_what_was_written_before(runner, monkeypatch):
     c = client()
     sid = start(c, data={"language": "en"})
-    to_gate(runner, c, sid, 2)
+    drive(runner, sid, at_gate("2a"))
     seen = watch(monkeypatch)
-    for target, role, note in (("bible", "story", "make the lead a night-shift nurse"), ("beats", "story", "slow the first reveal to episode 3"), ("scripts", "writer", "shorter, sharper lines")):
-        seen.clear()
-        assert gate(c, sid, 2, decision="reject", target=target, notes=note).status_code == 303
-        drive(runner, sid, at_gate(2))
-        hits = [x for x in seen if x.role == role and f"Reviewer notes (apply these):\n{note}" in x.text]
-        assert hits, f"the {target} note never reached a {role} call"
+    # 2a: one feedback text; the summary that exists now goes with it
+    assert gate(c, sid, 2, section="summary", decision="regenerate", notes="make the lead a night-shift nurse").status_code == 303
+    drive(runner, sid, at_gate("2a"))
+    hits = [x for x in seen if x.role == "story" and "Reviewer feedback\nmake the lead a night-shift nurse" in x.text]
+    assert hits and "Current version of the series summary" in hits[0].text and "A fixture story bible." in hits[0].text
+    assert gate(c, sid, 2, section="summary", decision="approve").status_code == 303
+    drive(runner, sid, at_gate("2b"))
+    # 2b: every marked row and group in ONE call, with the whole current cast as context
+    seen.clear()
+    regen = {"items": [{"type": "character", "code": "CH02", "feedback": "older and tired"}, {"type": "outfit", "character_code": "CH01", "code": "W01", "feedback": "add a scarf"}],
+             "groups": [{"type": "sets", "feedback": "make every set rainier"}]}
+    assert gate(c, sid, 2, section="cast", decision="regenerate", regen=json.dumps(regen)).status_code == 303
+    drive(runner, sid, at_gate("2b"))
+    calls = [x for x in seen if "Rows to rewrite" in x.text]
+    assert len(calls) == 1
+    for needle in ("older and tired", "add a scarf", "make every set rainier", "Current cast, sets and outfits", "Lead 1", "SET04"):
+        assert needle in calls[0].text, needle
+    assert gate(c, sid, 2, section="cast", decision="approve").status_code == 303
+    drive(runner, sid, at_gate("2c"))
+    # 2c: a beat and a script sent back, each with its current version
+    seen.clear()
+    regen = {"episodes": [{"number": 2, "what": "beat", "feedback": "slow the first reveal to episode 3"}, {"number": 3, "what": "script", "feedback": "shorter, sharper lines"}]}
+    assert gate(c, sid, 2, section="script", decision="regenerate", regen=json.dumps(regen)).status_code == 303
+    drive(runner, sid, at_gate("2c"))
+    beat = [x for x in seen if "slow the first reveal to episode 3" in x.text]
+    assert len(beat) == 1 and "Current version of the beat of episode 2" in beat[0].text and "Episode 2 moves the debt plot forward." in beat[0].text
+    script = [x for x in seen if x.role == "writer" and "shorter, sharper lines" in x.text]
+    assert len(script) == 1 and "Current version of the script of episode 3" in script[0].text
+    assert len([x for x in seen if x.role == "writer" and "Write the script for episode 2." in x.text]) == 1          # the rewritten beat gets a new script

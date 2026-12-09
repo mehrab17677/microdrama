@@ -54,9 +54,8 @@
 {% if gate_section %}<input type="hidden" name="section" value="{{ gate_section }}">{% endif %}
 {% if gate == 1 %}<label>Edited story<textarea name="story_text" rows="8"></textarea></label>{% endif %}
 <label>Notes<input name="notes"></label>
-{% if gate == 2 and gate_section == 'script' %}<label>If rejecting, redo (bible, beats, scripts)<input name="target"></label>{% endif %}
 {% if gate == 3 %}<label>Voices as JSON: {"CH01": "voice id"}<input name="voices"></label><label>If rejecting, asset ids (comma separated)<input name="target"></label>{% endif %}
-<button name="decision" value="approve">Approve</button>{% if gate == 3 or (gate == 2 and gate_section == 'script') %} <button class="quiet" name="decision" value="reject">Reject</button>{% endif %}</form>
+<button name="decision" value="approve">Approve</button>{% if gate == 3 %} <button class="quiet" name="decision" value="reject">Reject</button>{% endif %}</form>
 {% endif %}
 
 <h2>Activity</h2>

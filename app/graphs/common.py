@@ -63,6 +63,14 @@ def latest_note(series_id, key: str) -> str:
     return row["detail"].get("text", "") if row else ""
 
 
+def latest_note_detail(series_id, key: str) -> dict:
+    """The whole detail object of the newest note with this key ({} when there is none): notes can carry structured data next to their text."""
+    row = db.fetch_one(
+        "select detail from audit_log where series_id = %s and action = %s order by created_at desc, id desc limit 1", (series_id, f"note:{key}")
+    )
+    return dict(row["detail"]) if row else {}
+
+
 def count_notes(series_id, key: str) -> int:
     return db.fetch_one("select count(*) n from audit_log where series_id = %s and action = %s", (series_id, f"note:{key}"))["n"]
 
@@ -100,6 +108,11 @@ def gate_revs(series_id, gate: int, section: str | None = None) -> int:
         "select count(*) n from gate_decisions where series_id = %s and gate = %s and decision not in ('approve','continue')"
         " and (%s::text is null or section = %s)", (series_id, gate, section, section)
     )["n"]
+
+
+def runtime_range(series: dict) -> tuple[float, float]:
+    """The accepted episode runtime in seconds, set per series at the summary review (default 75 to 90)."""
+    return float(series.get("runtime_min_seconds") or 75), float(series.get("runtime_max_seconds") or 90)
 
 
 def latest_brief(series_id) -> dict:

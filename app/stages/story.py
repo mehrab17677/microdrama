@@ -21,7 +21,7 @@ from app.vendors import images
 LANGUAGE_NAME = {"bn": "Bangla, written in Bangla script (Bangladeshi usage, Bangladeshi names)", "en": "English"}
 BEAT_CHUNK = 15            # episodes per beat-sheet call
 LINE_MAX_WORDS = 20
-RUNTIME_RANGE = (75.0, 90.0)
+RUNTIME_RANGE = (75.0, 90.0)     # the default; each series carries its own range (set at the summary review)
 WORDS_PER_SECOND = 2.5
 SECONDS_PER_ACTION = 2.0
 TIMES_OF_DAY = ("day", "night", "dusk")
@@ -98,7 +98,8 @@ def bible_view(series_id) -> StoryBible | None:
     return StoryBible(
         **summary, episode_count=content.get("episode_count") or 0,
         characters=[CharacterDef(code=c["code"], slot_role=c["slot_role"], name=c["name"], role=c["role"], is_lead=c["is_lead"], age=c["age"] or 30,
-                                 personality=c["personality"] or "", visual_description=c["visual_description"], speaks=c["speaks"]) for c in chars],
+                                 personality=c["personality"] or "", visual_description=c["visual_description"], speaks=c["speaks"],
+                                 speech_style=c["speech_style"] or "") for c in chars],
         sets=[SetDef(**s) for s in sets.values()])
 
 
@@ -223,35 +224,47 @@ def blocklist_hits(obj, terms: list[str]) -> list[str]:
 
 # ------------------------------------------------------------------ validation
 
-def validate_bible(bible: StoryBible, roles: list[str], terms: list[str]) -> list[str]:
+def validate_cast(characters: list, sets: list, roles: list[str], terms: list[str]) -> list[str]:
+    """The cast and the sets: intake slots, codes, 4 to 8 sets with valid times of day, a lead, visual description length, reference names."""
     problems: list[str] = []
-    slots = [c.slot_role.strip().lower() for c in bible.characters if c.slot_role]
+    slots = [c.slot_role.strip().lower() for c in characters if c.slot_role]
     for role in roles:
         n = slots.count(role.strip().lower())
         if n != 1:
             problems.append(f"the intake role '{role}' must appear exactly once as a slot_role (found {n})")
     for slot in set(slots) - {r.strip().lower() for r in roles}:
         problems.append(f"slot_role '{slot}' is not one of the intake role labels {roles}")
-    if not 4 <= len(bible.sets) <= 8:
-        problems.append(f"the bible needs 4 to 8 sets, not {len(bible.sets)}")
-    lo, hi = get_config("episode_count_range")
-    if not lo <= bible.episode_count <= hi:
-        problems.append(f"episode_count must be {lo} to {hi}, not {bible.episode_count}")
-    codes = [c.code for c in bible.characters]
+    if not 4 <= len(sets) <= 8:
+        problems.append(f"the bible needs 4 to 8 sets, not {len(sets)}")
+    codes = [c.code for c in characters]
     if len(set(codes)) != len(codes) or any(not re.fullmatch(r"CH\d{2}", c) for c in codes):
         problems.append("character codes must be unique and look like CH01, CH02, ...")
-    set_codes = [s.code for s in bible.sets]
+    set_codes = [s.code for s in sets]
     if len(set(set_codes)) != len(set_codes) or any(not re.fullmatch(r"SET\d{2}", c) for c in set_codes):
         problems.append("set codes must be unique and look like SET01, SET02, ...")
-    for s in bible.sets:
+    for s in sets:
         if not s.times_of_day or any(t not in TIMES_OF_DAY for t in s.times_of_day):
             problems.append(f"set {s.code} needs times_of_day chosen from {list(TIMES_OF_DAY)}")
-    if not any(c.is_lead for c in bible.characters):
+    if not any(c.is_lead for c in characters):
         problems.append("at least one character must be a lead")
-    for c in bible.characters:
+    for c in characters:
         n = word_count(c.visual_description)
         if not 35 <= n <= 80:
             problems.append(f"{c.code} visual_description is {n} words; it must be 35 to 80")
+        if not c.name.strip():
+            problems.append(f"{c.code} needs a name")
+    hits = blocklist_hits([c.model_dump() for c in characters] + [s.model_dump() for s in sets], terms)
+    if hits:
+        problems.append("the bible uses names or terms from reference material: " + ", ".join(hits[:8]))
+    return problems
+
+
+def validate_bible(bible: StoryBible, roles: list[str], terms: list[str]) -> list[str]:
+    """The whole bible at once (summary fields and cast): the three reviewed sections use validate_summary and validate_cast on their own."""
+    problems = validate_cast(bible.characters, bible.sets, roles, [])
+    lo, hi = get_config("episode_count_range")
+    if not lo <= bible.episode_count <= hi:
+        problems.append(f"episode_count must be {lo} to {hi}, not {bible.episode_count}")
     hits = blocklist_hits(bible.model_dump(), terms)
     if hits:
         problems.append("the bible uses names or terms from reference material: " + ", ".join(hits[:8]))
@@ -311,7 +324,18 @@ def _is_language(text: str, language: str) -> bool:
     return bn / len(letters) > 0.5 if language == "bn" else bn / len(letters) < 0.2
 
 
-def validate_script(script: EpisodeScript, number: int, bible: StoryBible, language: str) -> list[str]:
+def runtime_range(series: dict) -> tuple[float, float]:
+    return common.runtime_range(series)
+
+
+def script_instructions(series: dict) -> str:
+    """The writer's rules with this series' runtime range (75 to 90 s by default)."""
+    lo, hi = runtime_range(series)
+    mid = (lo + hi) / 2
+    return (SCRIPT_INSTRUCTIONS.replace("75 to 90 seconds", f"{lo:.0f} to {hi:.0f} seconds").replace("Aim for about 80 seconds", f"Aim for about {mid:.0f} seconds"))
+
+
+def validate_script(script: EpisodeScript, number: int, bible: StoryBible, language: str, runtime: tuple[float, float] = RUNTIME_RANGE) -> list[str]:
     problems: list[str] = []
     if script.number != number:
         problems.append(f"the script is for episode {number}, not {script.number}")
@@ -337,9 +361,25 @@ def validate_script(script: EpisodeScript, number: int, bible: StoryBible, langu
     if not any(sc.lines for sc in script.scenes):
         problems.append("the episode has no dialogue")
     est = estimate_runtime(script)
-    if not RUNTIME_RANGE[0] <= est <= RUNTIME_RANGE[1]:
-        problems.append(f"estimated runtime is {est:.0f} s (2.5 words/s + 2 s per action sentence); it must be 75 to 90 s"
-                        + (" - add dialogue or action" if est < RUNTIME_RANGE[0] else " - cut dialogue or action"))
+    if not runtime[0] <= est <= runtime[1]:
+        problems.append(f"estimated runtime is {est:.0f} s (2.5 words/s + 2 s per action sentence); it must be {runtime[0]:.0f} to {runtime[1]:.0f} s"
+                        + (" - add dialogue or action" if est < runtime[0] else " - cut dialogue or action"))
+    return problems
+
+
+def validate_all_scripts(series_id) -> list[str]:
+    """Every beat and every script as they are now (what the beats and scripts section must satisfy before it is approved)."""
+    from app.stages import validation
+
+    ctx = series_context(series_id)
+    problems = list(validation.validate_beat_rows(series_id))
+    rng = runtime_range(ctx["series"])
+    for e in db.fetch_all("select number, script from episodes where series_id = %s order by number", (series_id,)):
+        if not e["script"]:
+            problems.append(f"episode {e['number']} has no script")
+            continue
+        script = EpisodeScript.model_validate(e["script"])
+        problems += [f"episode {e['number']}: {p}" for p in validate_script(script, e["number"], ctx["bible"], ctx["language"], rng)]
     return problems
 
 

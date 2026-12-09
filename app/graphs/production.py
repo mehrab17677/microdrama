@@ -212,7 +212,7 @@ def validate_beats(state):
     since = common.retry_since(sid, "validate_beats")     # a retry by a person gives the check a fresh allowance of redos
     runs = db.fetch_one(
         "select count(*) n from jobs where series_id = %s and kind = 'llm_beats' and status = 'succeeded' and (request->>'rev')::int = %s and created_at > coalesce(%s, '-infinity'::timestamptz)",
-        (sid, common.gate_revs(sid, 2), since),
+        (sid, common.gate_revs(sid, 2, "script"), since),
     )["n"]
     if runs >= 3:
         common.fail_series(sid, "validate_beats", "the beat sheet kept failing validation: " + "; ".join(errors[:5]))
@@ -233,49 +233,46 @@ def after_beats(state):
     return "enq_placement" if get_series(state["series_id"])["category"] == "ad_placement" else "validate_beats"
 
 
-def after_story_checks(state):
-    """The first time the story is ready the reviewer starts at the summary; after a rejection of the scripts or the beats the earlier sections stay approved."""
-    done = db.fetch_one("select 1 from gate_decisions where series_id = %s and gate = 2 and section = 'summary' and decision = 'approve'", (state["series_id"],))
-    return "prepare_gate2_script" if done else "prepare_gate2_summary"
-
-
 def route_gate2_summary(state):
+    """Approve opens the cast; a regeneration (the feedback is already stored) writes the summary again and returns here."""
     p = gate_payload(state, 2, "summary")
-    return "prepare_gate2_cast" if p and p["decision"] == "approve" else "gate2_summary"
+    if not p:
+        return "gate2_summary"
+    return "enq_cast" if p["decision"] == "approve" else "enq_bible"
 
 
 def route_gate2_cast(state):
     p = gate_payload(state, 2, "cast")
-    return "prepare_gate2_script" if p and p["decision"] == "approve" else "gate2_cast"
+    if not p:
+        return "gate2_cast"
+    return "enq_beats" if p["decision"] == "approve" else "enq_regen_cast"
 
 
 def route_gate2_script(state):
     p = gate_payload(state, 2, "script")
     if not p:
         return "gate2_script"
-    return "enq_traits" if p["decision"] == "approve" else "reject_story"
+    return "enq_outfits_final" if p["decision"] == "approve" else "regen_script"
 
 
-def reject_story(state):
-    """Reset what the rejected target produced so its step runs again (reviewer notes are already stored)."""
+def regen_script(state):
+    """The reviewer sent episodes back. A script goes back to 'outlined' (its text stays until the new one replaces it, so the model sees it);
+    a beat is rewritten by its own job first, which also drops that episode's script."""
     sid, _, _ = _ids(state)
-    target = (gate_payload(state, 2, "script") or {}).get("target")
+    if _dead(sid):
+        return {}
     with db.transaction() as conn:
-        if target == "bible":
-            conn.execute("delete from episodes where series_id = %s", (sid,))
-            conn.execute("delete from characters where series_id = %s", (sid,))
-            conn.execute("delete from sets where series_id = %s", (sid,))
-        elif target == "beats":
-            conn.execute("delete from episodes where series_id = %s", (sid,))
-        elif target == "scripts":
-            conn.execute("delete from dialogue_lines where series_id = %s", (sid,))
-            conn.execute("update episodes set status = 'outlined', script = null, runtime_seconds = null where series_id = %s", (sid,))
-            conn.execute("delete from wardrobe_items where series_id = %s", (sid,))
+        for e in common.latest_note_detail(sid, "script_regen").get("episodes", []):
+            if e["what"] == "script":
+                conn.execute("update episodes set status = 'outlined' where series_id = %s and number = %s", (sid, e["number"]))
     return {}
 
 
-def route_reject_story(state):
-    return {"bible": "enq_bible", "beats": "enq_beats", "scripts": "enq_scripts"}.get((gate_payload(state, 2, "script") or {}).get("target"), "enq_bible")
+def route_regen_script(state):
+    sid = state["series_id"]
+    if _dead(sid):
+        return END
+    return "enq_regen_beats" if any(e["what"] == "beat" for e in common.latest_note_detail(sid, "script_regen").get("episodes", [])) else "enq_scripts"
 
 
 # ------------------------------------------------------------------ look stage nodes
@@ -487,6 +484,7 @@ def fit_durations(state):
     if _dead(sid):
         return {}
     timing = get_config("timing")
+    runtime = common.runtime_range(get_series(sid))
     for e in common.batch_episodes(sid, batch, ("shots_planned",)):
         lines = db.fetch_all("select id, duration_seconds from dialogue_lines where episode_id = %s", (e["id"],))
         if any(l["duration_seconds"] is None for l in lines):
@@ -494,7 +492,7 @@ def fit_durations(state):
         dur = {l["id"]: float(l["duration_seconds"]) for l in lines}
         shots = db.fetch_all("select id, idx, tier, line_ids, spec from shots where episode_id = %s order by idx", (e["id"],))
         fitted = durations.fit_episode(
-            [{"idx": s["idx"], "tier": s["tier"], "line_durations": [dur[i] for i in s["line_ids"]], "est_seconds": s["spec"].get("est_seconds"), "fixed": bool(s["spec"].get("brand"))} for s in shots], timing)
+            [{"idx": s["idx"], "tier": s["tier"], "line_durations": [dur[i] for i in s["line_ids"]], "est_seconds": s["spec"].get("est_seconds"), "fixed": bool(s["spec"].get("brand"))} for s in shots], timing, runtime)
         if fitted["too_long"]:
             if common.count_notes_since(sid, f"shots_redo:{e['number']}", common.retry_since(sid, "validate_shots", "fit_durations")) >= 2:
                 common.fail_series(sid, "fit_durations", f"episode {e['number']} still has a shot over 10 s after redoing the shot list")
@@ -758,15 +756,21 @@ def build_production_graph() -> StateGraph:
     g.add_node("gate1", make_gate(1))
     g.add_edge("prepare_gate1", "gate1")
     g.add_conditional_edges("gate1", route_gate1)
-    add_step(g, "bible", "story", W.bible_items, "enq_beats")
-    add_step(g, "beats", "story", W.beats_items, after_beats)
+    add_step(g, "bible", "story", W.bible_items, "prepare_gate2_summary")              # the series summary (Gate 2a)
+    add_step(g, "cast", "story", W.cast_items, "enq_wardrobe")                         # characters and sets, then their outfits (Gate 2b)
+    add_step(g, "wardrobe", "story", W.wardrobe_items, "prepare_gate2_cast")
+    add_step(g, "regen_cast", "story", W.regen_cast_items, "prepare_gate2_cast")
+    add_step(g, "beats", "story", W.beats_items, after_beats)                          # beat sheet and scripts (Gate 2c)
+    add_step(g, "regen_beats", "story", W.regen_beats_items, after_beats)
     add_step(g, "placement", "story", W.placement_items, "validate_beats")
     g.add_node("validate_beats", validate_beats)
     g.add_conditional_edges("validate_beats", route_validate_beats)
     add_step(g, "scripts", "story", W.scripts_items, "enq_continuity")
     add_step(g, "continuity", "story", W.continuity_items, "enq_story_checks")
-    add_step(g, "story_checks", "story", W.story_check_items, after_story_checks)
-    # the story review has three sections, decided in order (summary, then cast, then beats and scripts)
+    add_step(g, "story_checks", "story", W.story_check_items, "enq_outfits")
+    add_step(g, "outfits", "story", W.outfit_items, "prepare_gate2_script")
+    add_step(g, "outfits_final", "story", W.outfit_items, "enq_traits")                # runs again after approval only if a script was edited by hand
+    # the story review has three sections, decided in order (summary, cast, then beats and scripts)
     for section, note, route in (("summary", "The series summary is ready for your review.", route_gate2_summary),
                                  ("cast", "The characters, sets and wardrobe are ready for your review.", route_gate2_cast),
                                  ("script", "The beat sheet and scripts are ready for your review.", route_gate2_script)):
@@ -774,8 +778,8 @@ def build_production_graph() -> StateGraph:
         g.add_node(f"gate2_{section}", make_gate(2, section))
         g.add_edge(f"prepare_gate2_{section}", f"gate2_{section}")
         g.add_conditional_edges(f"gate2_{section}", route)
-    g.add_node("reject_story", reject_story)
-    g.add_conditional_edges("reject_story", route_reject_story)
+    g.add_node("regen_script", regen_script)
+    g.add_conditional_edges("regen_script", route_regen_script)
 
     # --- look
     add_step(g, "traits", "visual", W.traits_items, "enq_masters")

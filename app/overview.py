@@ -37,7 +37,8 @@ def tracker(s: dict) -> list[dict]:
 
 # Which job kinds belong to which working stage, so a stage can show "done of total jobs". Gates have no jobs.
 STAGE_KINDS = {
-    "story": ["ingest_source", "llm_story_check", "llm_bible", "llm_beats", "llm_placement_plan", "llm_script", "llm_continuity", "llm_wardrobe", "llm_originality"],
+    "story": ["ingest_source", "llm_story_check", "llm_bible", "llm_cast", "llm_wardrobe", "llm_regen_cast", "llm_beats", "llm_regen_beat", "llm_placement_plan", "llm_script", "llm_continuity",
+              "llm_originality", "llm_outfit_assign"],
     "visual": ["llm_trait_sheet", "llm_product_sheet", "llm_voice_profile", "voice_design", "image_master", "image_pack", "image_set_plate", "sfx_ambience"],
     "build": ["llm_shot_list", "llm_audio_tag", "tts_line", "image_keyframe", "sfx_effect", "music_episode", "llm_shot_request", "video_clip", "lipsync", "ffmpeg_insert", "ffmpeg_compile"],
     "qa": ["qa_shot", "qa_episode", "qa_brand", "llm_rule"],

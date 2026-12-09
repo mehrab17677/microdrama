@@ -19,7 +19,7 @@ def failed_bible_production(runner):
 def test_a_failed_step_shows_its_reason_and_a_retry_button_to_its_owner_only(runner):
     sid = failed_bible_production(runner)
     page = client().get(f"/productions/{sid}").text
-    assert 'id="failure"' in page and "Story bible" in page and "reference material" in page and f'action="/productions/{sid}/retry"' in page and "Retry" in page
+    assert 'id="failure"' in page and "Series summary" in page and "reference material" in page and f'action="/productions/{sid}/retry"' in page and "Retry" in page
     other = client("other@x.io")
     assert other.get(f"/productions/{sid}").text.count(f"/productions/{sid}/retry") == 0        # a member who does not own it sees no button
     assert other.post(f"/productions/{sid}/retry").status_code in (403, 404)

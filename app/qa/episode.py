@@ -18,9 +18,9 @@ COLUMNS = 6
 
 # ---------------------------------------------------------------- code checks
 
-def runtime_check(planned: list[float]) -> tuple[bool, float, dict]:
+def runtime_check(planned: list[float], runtime_range: tuple[float, float] = RUNTIME_RANGE) -> tuple[bool, float, dict]:
     total = sum(planned)
-    lo, hi = RUNTIME_RANGE
+    lo, hi = runtime_range
     return lo <= total <= hi, total, {"range": [lo, hi]}
 
 

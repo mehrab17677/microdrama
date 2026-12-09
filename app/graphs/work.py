@@ -11,7 +11,7 @@ from app.graphs.steps import WorkItem
 from app.media import costs, providers
 from app.media.routing import MODEL_KEY_BY_TIER, is_brand, lipsync_engine, method_tier, needs_lipsync, shot_model_key
 from app.models.enums import JobKind, Vendor
-from app.stages import look
+from app.stages import look, story, story_sections
 from app.vendors import eleven, falmedia, images
 
 ANTHROPIC, OPENAI, ELEVEN, FAL, LOCAL = Vendor.anthropic, Vendor.openai, Vendor.elevenlabs, Vendor.fal, Vendor.local
@@ -72,39 +72,80 @@ def story_ingest_items(sid, batch, rnd) -> list[WorkItem]:
     ]
 
 
+def _rev(sid) -> int:
+    """How many times the beats and scripts section was sent back: requests carry it, so redone work is new work."""
+    return common.gate_revs(sid, 2, "script")
+
+
 def bible_items(sid, batch, rnd) -> list[WorkItem]:
-    return [WorkItem(JobKind.llm_bible, ANTHROPIC, {"rev": common.gate_revs(sid, 2), "notes": common.latest_note(sid, "reviewer_bible")})]
+    """The series summary (Gate 2a). A regeneration carries the reviewer's feedback; the handler sends the summary that exists now with it."""
+    rev = common.gate_revs(sid, 2, "summary")
+    return [WorkItem(JobKind.llm_bible, ANTHROPIC, {"rev": rev, "feedback": common.latest_note(sid, "reviewer_summary") if rev else ""})]
+
+
+def cast_items(sid, batch, rnd) -> list[WorkItem]:
+    return [WorkItem(JobKind.llm_cast, ANTHROPIC, {"rev": 0})]
+
+
+def wardrobe_items(sid, batch, rnd) -> list[WorkItem]:
+    return [WorkItem(JobKind.llm_wardrobe, ANTHROPIC, {"rev": 0})]
+
+
+def regen_cast_items(sid, batch, rnd) -> list[WorkItem]:
+    """ONE job for everything the reviewer marked at Gate 2b (rows with their own feedback, and whole groups with one)."""
+    rev = common.gate_revs(sid, 2, "cast")
+    detail = common.latest_note_detail(sid, "cast_regen")
+    if not rev or not detail:
+        return []
+    return [WorkItem(JobKind.llm_regen_cast, ANTHROPIC, {"rev": rev, "items": detail.get("items", []), "groups": detail.get("groups", [])})]
+
+
+def _script_regen(sid) -> list[dict]:
+    return common.latest_note_detail(sid, "script_regen").get("episodes", []) if _rev(sid) else []
+
+
+def regen_beats_items(sid, batch, rnd) -> list[WorkItem]:
+    rev = _rev(sid)
+    wanted = {e["number"]: e["feedback"] for e in _script_regen(sid) if e["what"] == "beat"}
+    if not wanted:
+        return []
+    return [WorkItem(JobKind.llm_regen_beat, ANTHROPIC, {"episode": e["number"], "rev": rev, "feedback": wanted[e["number"]]}, episode_id=e["id"])
+            for e in db.fetch_all("select id, number from episodes where series_id = %s and number = any(%s) order by number", (sid, list(wanted)))]
 
 
 def beats_items(sid, batch, rnd) -> list[WorkItem]:
     # "try" counts validation failures: a redo must be a different request, or the ledger would hand back the old answer
-    return [WorkItem(JobKind.llm_beats, ANTHROPIC, {
-        "rev": common.gate_revs(sid, 2), "notes": common.latest_note(sid, "reviewer_beats"), "errors": common.latest_note(sid, "beats_errors"),
-        "try": common.count_notes(sid, "beats_redo")})]
+    return [WorkItem(JobKind.llm_beats, ANTHROPIC, {"rev": _rev(sid), "notes": "", "errors": common.latest_note(sid, "beats_errors"),
+                                                    "try": common.count_notes(sid, "beats_redo")})]
 
 
 def placement_items(sid, batch, rnd) -> list[WorkItem]:
     if common.get_series(sid)["category"] != "ad_placement":
         return []
-    return [WorkItem(JobKind.llm_placement_plan, ANTHROPIC, {"rev": common.gate_revs(sid, 2), "try": common.count_notes(sid, "beats_redo")})]
+    return [WorkItem(JobKind.llm_placement_plan, ANTHROPIC, {"rev": _rev(sid), "try": common.count_notes(sid, "beats_redo")})]
 
 
 def scripts_items(sid, batch, rnd) -> list[WorkItem]:
-    notes = common.latest_note(sid, "reviewer_scripts")
-    rev = common.gate_revs(sid, 2)
+    """Every episode still outlined: first writing, a beat that was rewritten, or a script the reviewer sent back (its feedback goes with it)."""
+    rev = _rev(sid)
+    feedback = {e["number"]: e["feedback"] for e in _script_regen(sid) if e["what"] == "script"}
     return [
-        WorkItem(JobKind.llm_script, ANTHROPIC, {"episode": e["number"], "rev": rev, "notes": notes}, episode_id=e["id"])
+        WorkItem(JobKind.llm_script, ANTHROPIC, {"episode": e["number"], "rev": rev, "feedback": feedback.get(e["number"], "")}, episode_id=e["id"])
         for e in db.fetch_all("select id, number from episodes where series_id = %s and status = 'outlined' order by number", (sid,))
     ]
 
 
 def continuity_items(sid, batch, rnd) -> list[WorkItem]:
-    return [WorkItem(JobKind.llm_continuity, ANTHROPIC, {"rev": common.gate_revs(sid, 2)})]
+    return [WorkItem(JobKind.llm_continuity, ANTHROPIC, {"rev": _rev(sid)})]
 
 
 def story_check_items(sid, batch, rnd) -> list[WorkItem]:
-    rev = common.gate_revs(sid, 2)
-    return [WorkItem(JobKind.llm_wardrobe, ANTHROPIC, {"rev": rev}), WorkItem(JobKind.llm_originality, ANTHROPIC, {"rev": rev})]
+    return [WorkItem(JobKind.llm_originality, ANTHROPIC, {"rev": _rev(sid)})]
+
+
+def outfit_items(sid, batch, rnd) -> list[WorkItem]:
+    """Which outfit each character wears in each scene. The request holds a fingerprint of the scripts, so it runs again only when a script changed."""
+    return [WorkItem(JobKind.llm_outfit_assign, ANTHROPIC, {"digest": story_sections.scripts_digest(story.load_scripts(sid))})]
 
 
 # ------------------------------------------------------------------ look

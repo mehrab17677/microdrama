@@ -28,9 +28,16 @@ def ctx_of(sid):
     return story.series_context(sid)
 
 
+def build_cast(sid):
+    """The summary, then the cast and its outfit catalogue (the sections the reviewer approves before the beats)."""
+    H.llm_bible(job_for(sid, "llm_bible"))
+    H.llm_cast(job_for(sid, "llm_cast"))
+    H.llm_wardrobe(job_for(sid, "llm_wardrobe"))
+
+
 def build_story(sid, upto="scripts"):
     """Run the story handlers directly (no graph) up to and including `upto`."""
-    H.llm_bible(job_for(sid, "llm_bible"))
+    build_cast(sid)
     if upto == "bible":
         return
     H.llm_beats(job_for(sid, "llm_beats"))
@@ -274,7 +281,7 @@ def test_a_script_that_never_validates_stops_the_series_after_three_attempts(run
 
     monkeypatch.setattr(fx, "make_script", always_bad)
     sid = start(client())
-    drive(runner, sid, is_status("failed"))
+    drive(runner, sid, is_status("failed"), story=True)
     first = jobs_of(sid, "llm_script")
     assert sorted({j["attempt"] for j in first}) == [1, 2, 3] and all(j["status"] == "failed" for j in first)
     assert "script" in db.fetch_all("select message from alerts where kind = 'step_failed'")[0]["message"]
@@ -336,7 +343,7 @@ def test_a_rewrite_that_removes_the_term_passes(runner, monkeypatch):
 def test_blocklist_in_the_bible_fails_the_bible(runner):
     add_source(terms=["Quiet Debt"])                                    # the fixture title
     sid = start(client())
-    drive(runner, sid, is_status("failed"))
+    drive(runner, sid, is_status("failed"), story=True)
     assert "reference material" in jobs_of(sid, "llm_bible")[0]["error"] and len(jobs_of(sid, "llm_bible")) == 3
     assert jobs_of(sid, "llm_beats") == []
 
@@ -428,9 +435,11 @@ def test_prompt_order_and_a_shared_cacheable_prefix(env, monkeypatch):
     assert system.index("You are the Screenwriter") < system.index("## Story Bible (JSON)") < system.index("## Series summary")   # guide 9.2 order
     assert "Dialogue language: Bangla" in system
     assert "Write the script for episode" in scripts[0].messages[0]["content"] and "Write the script for episode" not in system
-    bible_call = next(c for c in seen if c.schema == "StoryBible")
-    assert "## Story Bible" not in bible_call.system and not bible_call.cache                                   # none exists yet; the intake roles are in the message
-    assert '"female lead"' in bible_call.messages[0]["content"] and "revenge, small town, slow burn" in bible_call.messages[0]["content"]
+    summary_call = next(c for c in seen if c.schema == "SeriesSummary")
+    assert "## Story Bible" not in summary_call.system and not summary_call.cache                               # none exists yet; the intake roles are in the message
+    assert '"female lead"' in summary_call.messages[0]["content"] and "revenge, small town, slow burn" in summary_call.messages[0]["content"]
+    cast_call = next(c for c in seen if c.schema == "CastOut")                                                  # the cast is written from the approved summary
+    assert "## Approved series summary (JSON)" in cast_call.system and "## Story Bible" not in cast_call.system
 
 
 def test_beats_are_requested_in_chunks_and_each_sees_the_one_before(env, monkeypatch):
@@ -474,24 +483,23 @@ def test_continuity_edits_are_applied_to_the_script_and_the_dialogue_lines(env, 
     assert db.fetch_one("select count(*) n from dialogue_lines where episode_id = %s", (ep["id"],))["n"] == 15
 
 
-def test_a_wardrobe_plan_that_misses_scenes_is_retried_with_the_errors(runner, monkeypatch):
-    seen = recorder(monkeypatch)
-    real, calls = fx.make_wardrobe, []
+def test_an_outfit_catalogue_that_leaves_a_speaker_without_an_outfit_is_retried_with_the_errors(runner, monkeypatch):
+    seen, real, calls = recorder(monkeypatch), fx.make_outfits, []
 
-    def thin_first(ctx, scripts):
-        plan = real(ctx, scripts)
+    def thin_first(ctx, characters=None):
         calls.append(1)
+        out = real(ctx, characters)
         if len(calls) == 1:
-            plan.items[0].scenes = plan.items[0].scenes[:1]
-        return plan
+            out.items = out.items[:1]
+        return out
 
-    monkeypatch.setattr(fx, "make_wardrobe", thin_first)
+    monkeypatch.setattr(fx, "make_outfits", thin_first)
     sid = start(client())
     drive(runner, sid, at_gate(2))
     jobs = jobs_of(sid, "llm_wardrobe")
     assert [(j["attempt"], j["status"]) for j in jobs] == [(1, "failed"), (2, "succeeded")]
-    retry = [c for c in seen if c.schema == "WardrobePlan"][1].messages[0]["content"]
-    assert "speaks in scenes with no outfit assigned" in retry
+    retry = [c for c in seen if c.schema == "OutfitCatalogue"][1].messages[0]["content"]
+    assert "speaks but has no outfit" in retry
 
 
 def ad_form(exclusions="scams"):
@@ -517,23 +525,27 @@ def test_a_placement_in_an_excluded_episode_is_refused(runner):
     c = client()
     data, files = ad_form(exclusions="debt plot")                         # every fixture episode summary matches
     sid = uuid.UUID(post_json(c, data, files).headers["location"].rsplit("/", 1)[1])
-    drive(runner, sid, is_status("failed"))
+    drive(runner, sid, is_status("failed"), story=True)
     assert "matches the exclusion 'debt plot'" in jobs_of(sid, "llm_placement_plan")[0]["error"] and len(jobs_of(sid, "llm_placement_plan")) == 3
 
 
 # ---------------------------------------------------------------- Gate 2
 
-def test_a_gate_2_rejection_of_the_scripts_reaches_the_prompt_and_redoes_only_scripts(runner, monkeypatch):
+def test_regenerating_one_script_sends_the_current_script_and_the_feedback_and_redoes_only_that_script(runner, monkeypatch):
     c = client()
     sid = start(c)
     drive(runner, sid, at_gate(2))
+    before = db.fetch_one("select script from episodes where series_id = %s and number = 2", (sid,))["script"]
     seen = recorder(monkeypatch)
-    assert gate(c, sid, 2, decision="reject", notes="make the dialogue sharper", target="scripts").status_code == 303
-    drive(runner, sid, at_gate(2))
-    assert not [x for x in seen if x.schema in ("StoryBible", "BeatSheetOut")]
+    regen = json.dumps({"episodes": [{"number": 2, "what": "script", "feedback": "make the dialogue sharper"}]})
+    assert gate(c, sid, 2, section="script", decision="regenerate", regen=regen).status_code == 303
+    drive(runner, sid, at_gate("2c"))
+    assert not [x for x in seen if x.schema in ("SeriesSummary", "CastOut", "BeatSheetOut", "EpisodeBeatOut", "OutfitCatalogue")]
     scripts = [x for x in seen if x.schema == "EpisodeScript"]
-    assert len(scripts) >= 5 and all("make the dialogue sharper" in x.messages[0]["content"] for x in scripts[:5])
-    assert len([x for x in seen if x.schema == "WardrobePlan"]) == 1 and len([x for x in seen if x.schema == "ContinuityReport"]) == 1
+    assert len(scripts) == 1                                                       # only episode 2
+    text = scripts[0].messages[0]["content"]
+    assert "make the dialogue sharper" in text and "Current version of the script of episode 2" in text and before["hook_action"] in text
+    assert len([x for x in seen if x.schema == "ContinuityReport"]) == 1
 
 
 def test_the_review_page(runner):
@@ -544,7 +556,7 @@ def test_the_review_page(runner):
     drive(runner, sid, at_gate(2))
     page = c.get(f"/productions/{sid}/review/story")
     for needle in ("The Quiet Debt", "A woman returns to settle an old debt.", "CH01", "SET01", "Dark jacket over a cream blouse.", "Passed.", "Episode 3", "A letter arrives.",
-                   "Approve the story", "Reject", "scene", 'name="target"'):
+                   "Approve the story", "scene"):
         assert needle in page.text, needle
     assert "Approve the story" not in client("other@x.io").get(f"/productions/{sid}/review/story").text      # only deciders see the controls
     assert "Review the story" in c.get(f"/productions/{sid}").text
@@ -555,7 +567,7 @@ def test_the_review_page(runner):
 
 def test_a_beat_chunk_that_stops_early_keeps_its_valid_start_and_asks_only_for_the_rest(env, monkeypatch):
     sid = start(client())
-    H.llm_bible(job_for(sid, "llm_bible"))
+    build_cast(sid)
     real, asked = fx.make_beats, []
 
     def short_first(ctx, start_, end_):
@@ -570,7 +582,7 @@ def test_a_beat_chunk_that_stops_early_keeps_its_valid_start_and_asks_only_for_t
 
 def test_a_bad_beat_chunk_is_retried_with_the_errors_before_the_job_fails(env, monkeypatch):
     sid = start(client())
-    H.llm_bible(job_for(sid, "llm_bible"))
+    build_cast(sid)
     seen, real, calls = recorder(monkeypatch), fx.make_beats, []
 
     def gap_then_ok(ctx, a, b):

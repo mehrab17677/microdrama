@@ -41,10 +41,10 @@ def _approve_open_story_section(s) -> bool:
     return False
 
 
-def drive(runner, series_id, until, max_turns: int = 600):
+def drive(runner, series_id, until, max_turns: int = 600, story: bool = False):
     """Advance until `until(series_row)` is true. Fails with a snapshot if it stalls. `at_gate(2)` means the whole story review is ready
     (the last section is open): the earlier sections are approved on the way."""
-    auto = getattr(until, "auto_approve_story", False)
+    auto = story or getattr(until, "auto_approve_story", False)
     for _ in range(max_turns):
         s = db.fetch_one("select * from series where id = %s", (series_id,))
         if until(s):

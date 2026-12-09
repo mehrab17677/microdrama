@@ -11,7 +11,6 @@ from app.graphs import common
 from app.models.enums import STORY_SECTIONS, parse_gate, story_stage
 
 DISCARD_CATEGORIES = ("story", "look", "voice", "quality", "cost")
-REJECT_TARGETS = ("bible", "beats", "scripts")
 
 
 class DecisionError(Exception):
@@ -69,8 +68,79 @@ def look_targets(conn, series_id, target: str) -> list[str]:
     return out
 
 
+def approval_problems(conn, series_id, section: str) -> list[str]:
+    """What stops a section from being approved as it stands now (checked on approve; hand edits are saved without all these rules applied at once)."""
+    from app.stages import story, story_sections
+
+    if section == "summary":
+        summary = story_sections.current_summary(series_id)
+        return story_sections.validate_summary(summary, story.blocklist(series_id)) if summary else ["there is no summary"]
+    if section == "cast":
+        ctx = story.series_context(series_id)
+        view = ctx["bible"]
+        snapshot = story_sections.cast_snapshot(series_id)
+        from app.models.story import OutfitOut
+
+        return (story.validate_cast(view.characters, view.sets, ctx["roles"], story.blocklist(series_id))
+                + story_sections.validate_outfits([OutfitOut(**o) for o in snapshot["outfits"]], view.characters))
+    return story.validate_all_scripts(series_id)
+
+
+def story_regeneration(conn, series_id, section: str, notes: str, regen: dict | None) -> dict:
+    """Check what a reviewer sent back at one of the story sections and store it for the graph (an audit note carrying the rows and their feedback).
+    Returns the counts that go in the gate payload. summary: one feedback text. cast: rows and groups with feedback. script: episodes, each a beat or a script."""
+    regen = regen or {}
+    if section == "summary":
+        if not notes:
+            raise DecisionError(400, "Write the feedback that should guide the new summary.")
+        audit.log(conn, None, "note:reviewer_summary", series_id, {"text": notes})
+        return {}
+    if section == "cast":
+        items = [i for i in (regen.get("items") or []) if str(i.get("feedback") or "").strip()]
+        groups = [g for g in (regen.get("groups") or []) if str(g.get("feedback") or "").strip()]
+        if not items and not groups:
+            raise DecisionError(400, "Select at least one row or group to regenerate and say what should change.")
+        known = {
+            "character": {r["code"] for r in conn.execute("select code from characters where series_id = %s", (series_id,)).fetchall()},
+            "set": {r["code"] for r in conn.execute("select distinct code from sets where series_id = %s", (series_id,)).fetchall()},
+            "outfit": {(r["character_code"], r["code"]) for r in conn.execute(
+                "select c.code character_code, w.code from wardrobe_items w join characters c on c.id = w.character_id where w.series_id = %s", (series_id,)).fetchall()},
+        }
+        clean_items = []
+        for i in items:
+            kind = i.get("type")
+            if kind not in known:
+                raise DecisionError(400, f"Unknown row type '{kind}'.")
+            key = (i.get("character_code"), i.get("code")) if kind == "outfit" else i.get("code")
+            if key not in known[kind]:
+                raise DecisionError(400, f"There is no {kind} {i.get('code')}.")
+            clean_items.append({"type": kind, "code": i["code"], **({"character_code": i["character_code"]} if kind == "outfit" else {}), "feedback": str(i["feedback"]).strip()})
+        clean_groups = []
+        for g in groups:
+            if g.get("type") not in ("characters", "sets", "wardrobe"):
+                raise DecisionError(400, f"Unknown group '{g.get('type')}'.")
+            clean_groups.append({"type": g["type"], "feedback": str(g["feedback"]).strip()})
+        audit.log(conn, None, "note:cast_regen", series_id, {"text": f"{len(clean_items)} rows, {len(clean_groups)} groups", "items": clean_items, "groups": clean_groups})
+        return {"rows": len(clean_items), "groups": len(clean_groups)}
+    episodes = {}
+    for e in regen.get("episodes") or []:
+        if not str(e.get("feedback") or "").strip():
+            continue
+        if e.get("what") not in ("beat", "script"):
+            raise DecisionError(400, "Choose what to regenerate for each episode: its beat or its script.")
+        episodes[int(e["number"])] = {"number": int(e["number"]), "what": e["what"], "feedback": str(e["feedback"]).strip()}
+    if not episodes:
+        raise DecisionError(400, "Select at least one episode to regenerate and say what should change.")
+    have = {r["number"] for r in conn.execute("select number from episodes where series_id = %s", (series_id,)).fetchall()}
+    unknown = sorted(set(episodes) - have)
+    if unknown:
+        raise DecisionError(400, f"There is no episode {', '.join(map(str, unknown))}.")
+    audit.log(conn, None, "note:script_regen", series_id, {"text": f"{len(episodes)} episodes", "episodes": [episodes[n] for n in sorted(episodes)]})
+    return {"episodes": len(episodes)}
+
+
 def decide_gate(conn, series_id, user_id, gate: int, decision: str, notes: str = "", target: str = "", voices: dict | None = None, story_text: str | None = None,
-                image_model: str = "", section: str = "") -> dict:
+                image_model: str = "", section: str = "", regen: dict | None = None) -> dict:
     """resume_gate for gates 1, 2, 3 and 5. Returns the payload sent to the graph. Gate 2 is decided per section
     (summary, cast, script); without a section the one that is open now is meant."""
     if gate not in (1, 2, 3, 5):
@@ -87,7 +157,7 @@ def decide_gate(conn, series_id, user_id, gate: int, decision: str, notes: str =
         raise DecisionError(400, f"Gate {gate} has no sections.")
     s = _lock_gate(conn, series_id, gate, section)
     notes, target = (notes or "").strip(), (target or "").strip()
-    allowed = {1: ("approve",), 2: ("approve",) if section != "script" else ("approve", "reject"), 3: ("approve", "reject"), 5: ("approve",)}[gate]
+    allowed = {1: ("approve",), 2: ("approve", "regenerate"), 3: ("approve", "reject"), 5: ("approve",)}[gate]
     if decision not in allowed:
         raise DecisionError(400, f"Gate {gate} accepts: {', '.join(allowed)}.")
 
@@ -104,12 +174,12 @@ def decide_gate(conn, series_id, user_id, gate: int, decision: str, notes: str =
         brief = conn.execute("select * from briefs where series_id = %s order by version desc limit 1", (series_id,)).fetchone()
         conn.execute("insert into briefs (series_id, version, keywords, aesthetic_note, story_text) values (%s, %s, %s, %s, %s)",
                      (series_id, brief["version"] + 1, brief["keywords"], brief["aesthetic_note"], story_text.strip()))
-    elif gate == 2 and decision == "reject":
-        if not notes:
-            raise DecisionError(400, "Rejecting the story needs notes.")
-        if target not in REJECT_TARGETS:
-            raise DecisionError(400, f"Choose what to redo: {', '.join(REJECT_TARGETS)}.")
-        audit.log(conn, None, f"note:reviewer_{target}", series_id, {"text": notes})
+    elif gate == 2 and decision == "approve":
+        problems = approval_problems(conn, series_id, section)
+        if problems:
+            raise DecisionError(400, "Fix these before approving: " + "; ".join(problems[:12]))
+    elif gate == 2 and decision == "regenerate":
+        counts = story_regeneration(conn, series_id, section, notes, regen)
     elif gate == 3 and decision == "approve":
         speaking = [r["code"] for r in conn.execute("select code from characters where series_id = %s and voice_profile is not null order by code", (series_id,)).fetchall()]
         chosen = {k: v for k, v in (voices or {}).items() if str(v).strip()}
@@ -136,6 +206,9 @@ def decide_gate(conn, series_id, user_id, gate: int, decision: str, notes: str =
     if gate == 3 and decision == "approve":
         payload["voices"] = {k: str(v) for k, v in (voices or {}).items()}
     detail = {"target": target} if target else None
+    if gate == 2 and decision == "regenerate":
+        payload.update(counts)
+        detail = {**(detail or {}), **counts}
     if payload.get("image_model"):
         detail = {**(detail or {}), "image_model": payload["image_model"]}
     _commit(conn, series_id, user_id, gate, decision, notes, payload, detail, section)

@@ -12,12 +12,13 @@ from app import alerts, audit
 from app.models.enums import AlertKind
 
 # Steps built with add_step in the production graph: restart at enq_<step>, which enqueues exactly the work still missing.
-ENQ_STEPS = ["story_ingest", "bible", "beats", "placement", "scripts", "continuity", "story_checks", "traits", "masters", "emotion_groups", "packs",
+ENQ_STEPS = ["story_ingest", "bible", "cast", "wardrobe", "regen_cast", "beats", "regen_beats", "placement", "scripts", "continuity", "story_checks", "outfits", "outfits_final", "traits", "masters", "emotion_groups", "packs",
              "shot_lists", "audio_tags", "tts", "keyframes", "requests", "clips", "lipsync", "sound", "compile", "qa", "learn", "delivery"]
 # Check nodes that can stop the production by themselves: restart at the node.
 CHECK_NODES = ["intake_check", "validate_beats", "validate_shots", "fit_durations"]
-STEP_LABELS = {"story_ingest": "Reading your story", "bible": "Story bible", "beats": "Episode beats", "placement": "Brand placement plan", "scripts": "Episode scripts",
-               "continuity": "Continuity check", "story_checks": "Wardrobe and originality checks", "traits": "Character traits", "masters": "Master portraits",
+STEP_LABELS = {"story_ingest": "Reading your story", "bible": "Series summary", "cast": "Characters and sets", "wardrobe": "Wardrobe", "regen_cast": "Cast regeneration", "beats": "Episode beats",
+               "regen_beats": "Episode beat regeneration", "outfits": "Outfits per scene", "outfits_final": "Outfits per scene", "placement": "Brand placement plan", "scripts": "Episode scripts",
+               "continuity": "Continuity check", "story_checks": "Originality check", "traits": "Character traits", "masters": "Master portraits",
                "emotion_groups": "Emotion groups", "packs": "Character sheets, set plates and voices", "shot_lists": "Shot lists", "audio_tags": "Line tags", "tts": "Voice lines",
                "keyframes": "Keyframes", "requests": "Video requests", "clips": "Video clips", "lipsync": "Lip-sync", "sound": "Sound", "compile": "Episode edit",
                "qa": "Quality checks", "learn": "Learning", "delivery": "Delivery", "intake_check": "Intake check", "validate_beats": "Beat sheet check",

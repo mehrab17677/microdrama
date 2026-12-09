@@ -36,10 +36,10 @@ def runtime_seconds(planned: list[float]) -> float:
     return sum(planned)
 
 
-def rescale_nonspeaking(speaking_total: float, est: list[float]) -> list[float]:
+def rescale_nonspeaking(speaking_total: float, est: list[float], runtime_range: tuple[float, float] = RUNTIME_RANGE) -> list[float]:
     """Scale the non-speaking shots by one common factor, each kept within 2..10, to land the episode
-    runtime inside 75..90 s. Returns the new planned seconds (unchanged if nothing helps)."""
-    lo, hi = RUNTIME_RANGE
+    runtime inside the series' runtime range (75..90 s unless the reviewer set another). Returns the new planned seconds (unchanged if nothing helps)."""
+    lo, hi = runtime_range
 
     def total(f: float) -> float:
         return speaking_total + sum(clamp(e * f, MIN_EST, MAX_EST) for e in est)
@@ -58,7 +58,7 @@ def rescale_nonspeaking(speaking_total: float, est: list[float]) -> list[float]:
     return [clamp(e * f, MIN_EST, MAX_EST) for e in est]
 
 
-def fit_episode(shots: list[dict], timing: dict) -> dict:
+def fit_episode(shots: list[dict], timing: dict, runtime_range: tuple[float, float] = RUNTIME_RANGE) -> dict:
     """shots: [{idx, tier, line_durations: [...], est_seconds}] in order.
     Returns {planned: {idx: s}, render: {idx: int}, runtime, too_long: [idx], in_range: bool}."""
     planned = {s["idx"]: planned_seconds(s["line_durations"], s.get("est_seconds"), timing) for s in shots}
@@ -67,11 +67,11 @@ def fit_episode(shots: list[dict], timing: dict) -> dict:
             planned[s["idx"]] = max(planned[s["idx"]], MIN_AUDIO)
     too_long = [idx for idx, p in planned.items() if p > MAX_SHOT]
     runtime = runtime_seconds(list(planned.values()))
-    lo, hi = RUNTIME_RANGE
+    lo, hi = runtime_range
     if not lo <= runtime <= hi:
         silent = [s for s in shots if not s["line_durations"] and not s.get("fixed")]   # a brand insert keeps the seconds that let each asset be read
         speaking_total = sum(p for idx, p in planned.items() if idx not in {s["idx"] for s in silent})
-        scaled = rescale_nonspeaking(speaking_total, [planned[s["idx"]] for s in silent])
+        scaled = rescale_nonspeaking(speaking_total, [planned[s["idx"]] for s in silent], runtime_range)
         for s, p in zip(silent, scaled):
             planned[s["idx"]] = p
         runtime = runtime_seconds(list(planned.values()))
