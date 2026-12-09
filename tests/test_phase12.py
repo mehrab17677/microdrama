@@ -259,8 +259,8 @@ def approve_waiting(clients, sids):
             c.post(f"/productions/{sid}/pilot", data={"decision": "continue"})
         elif stage == "gate3":
             c.post(f"/productions/{sid}/gate/3", data={"decision": "approve", "voices": json.dumps(voices(sid))})
-        elif stage in ("gate2", "gate5"):
-            c.post(f"/productions/{sid}/gate/{stage[4:]}", data={"decision": "approve"})
+        elif stage.startswith("gate2_") or stage == "gate5":
+            c.post(f"/productions/{sid}/gate/{stage[4]}", data={"decision": "approve"})
 
 
 def test_three_productions_run_at_once_to_done_with_no_cross_talk(runner):

@@ -68,8 +68,9 @@ def llm_bible(job):
         version = conn.execute("select coalesce(max(version), 0) + 1 v from story_bibles where series_id = %s", (sid,)).fetchone()["v"]
         conn.execute("insert into story_bibles (series_id, version, content, series_summary) values (%s, %s, %s, %s)", (sid, version, Jsonb(content), content["series_summary"]))
         for c in chars:
-            conn.execute("insert into characters (series_id, code, name, role, is_lead, visual_description) values (%s, %s, %s, %s, %s, %s)",
-                         (sid, c["code"], c["name"], c["role"], c["is_lead"], c["visual_description"]))
+            conn.execute("insert into characters (series_id, code, name, role, is_lead, visual_description, age, personality, speaks, slot_role)"
+                         " values (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
+                         (sid, c["code"], c["name"], c["role"], c["is_lead"], c["visual_description"], c["age"], c["personality"], c["speaks"], c["slot_role"]))
         for s in sets:
             for tod in s["times_of_day"]:
                 conn.execute("insert into sets (series_id, code, name, description, time_of_day) values (%s, %s, %s, %s, %s)", (sid, s["code"], s["name"], s["description"], tod))

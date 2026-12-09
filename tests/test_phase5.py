@@ -122,9 +122,14 @@ def test_dry_run_production_goes_from_start_to_done_with_every_gate(runner):
     sid = start(c)
     assert db.fetch_one("select status, current_stage from series where id = %s", (sid,)) == {"status": "running", "current_stage": "story"}
 
-    drive(runner, sid, at_gate(2))
+    drive(runner, sid, at_gate("2a"))
     assert len(alerts_of("gate_open")) == 2                                      # owner and admin
-    assert gate(c, sid, 2, decision="approve").status_code == 303
+    assert gate(c, sid, 2, section="summary", decision="approve").status_code == 303
+    drive(runner, sid, at_gate("2b"))
+    assert gate(c, sid, 2, section="cast", decision="approve").status_code == 303
+    drive(runner, sid, at_gate("2c"))
+    assert len(alerts_of("gate_open")) == 6                                      # one alert per section, to the owner and the admin
+    assert gate(c, sid, 2, section="script", decision="approve").status_code == 303
 
     drive(runner, sid, at_gate(3))
     assert db.fetch_one("select count(*) n from character_assets where series_id = %s and kind = 'master'", (sid,))["n"] == 2
@@ -146,7 +151,8 @@ def test_dry_run_production_goes_from_start_to_done_with_every_gate(runner):
     assert s["current_stage"] == "done" and s["waiting_group"] is None
     assert db.fetch_one("select count(*) n from jobs where series_id = %s and status <> 'succeeded'", (sid,))["n"] == 0
     assert db.fetch_one("select max(attempt) m from jobs where series_id = %s", (sid,))["m"] == 1
-    assert [r["gate"] for r in db.fetch_all("select gate from gate_decisions where series_id = %s order by gate", (sid,))] == [0, 1, 2, 3, 4, 5]
+    assert [r["gate"] for r in db.fetch_all("select gate from gate_decisions where series_id = %s order by gate", (sid,))] == [0, 1, 2, 2, 2, 3, 4, 5]
+    assert [r["section"] for r in db.fetch_all("select section from gate_decisions where series_id = %s and gate = 2 order by created_at", (sid,))] == ["summary", "cast", "script"]
     assert {r["batch"] for r in db.fetch_all("select batch from budgets where series_id = %s", (sid,))} == {"pilot", "full"}
     assert db.fetch_one("select count(*) n from alerts where kind = 'action_finished' and series_id = %s", (sid,))["n"] == 1
     from app.vendors import storage
@@ -187,7 +193,7 @@ def test_deciding_a_gate_twice_returns_409(runner):
     again = gate(c, sid, 2, decision="approve")
     assert again.status_code == 409 and "already decided" in again.text
     assert gate(c, sid, 3, decision="approve").status_code == 409                   # not at gate 3 yet
-    assert db.fetch_one("select count(*) n from graph_commands where series_id = %s and kind = 'resume' and payload->>'type' = 'gate'", (sid,))["n"] == 1
+    assert db.fetch_one("select count(*) n from graph_commands where series_id = %s and kind = 'resume' and payload->>'type' = 'gate' and payload->>'section' = 'script'", (sid,))["n"] == 1
 
 
 def test_two_people_deciding_at_once_get_exactly_one_decision(runner):
@@ -205,8 +211,8 @@ def test_two_people_deciding_at_once_get_exactly_one_decision(runner):
     [t.start() for t in ts]
     [t.join() for t in ts]
     assert sorted(results) == [303, 409]
-    assert db.fetch_one("select count(*) n from gate_decisions where series_id = %s and gate = 2", (sid,))["n"] == 1
-    assert db.fetch_one("select count(*) n from graph_commands where series_id = %s and kind = 'resume' and payload->>'type' = 'gate'", (sid,))["n"] == 1
+    assert db.fetch_one("select count(*) n from gate_decisions where series_id = %s and gate = 2 and section = 'script'", (sid,))["n"] == 1
+    assert db.fetch_one("select count(*) n from graph_commands where series_id = %s and kind = 'resume' and payload->>'type' = 'gate' and payload->>'section' = 'script'", (sid,))["n"] == 1
 
 
 def test_only_the_owner_or_admin_can_decide(runner):
@@ -470,9 +476,9 @@ def test_rejecting_the_scripts_redoes_only_the_scripts(runner):
     scripts = jobs_of(sid, "llm_script")
     assert len(scripts) == 10 and {j["request"]["notes"] for j in scripts[5:]} == {"tighter dialogue"} and {j["request"]["rev"] for j in scripts[5:]} == {1}
     assert len(jobs_of(sid, "llm_continuity")) == 2 and len(jobs_of(sid, "llm_originality")) == 2
-    assert [d["decision"] for d in db.fetch_all("select decision from gate_decisions where series_id = %s and gate = 2 order by round", (sid,))] == ["reject"]
+    assert [d["decision"] for d in db.fetch_all("select decision from gate_decisions where series_id = %s and gate = 2 and section = 'script' order by round", (sid,))] == ["reject"]
     assert gate(c, sid, 2, decision="approve").status_code == 303
-    assert db.fetch_one("select count(*) n from gate_decisions where series_id = %s and gate = 2", (sid,))["n"] == 2
+    assert db.fetch_one("select count(*) n from gate_decisions where series_id = %s and gate = 2 and section = 'script'", (sid,))["n"] == 2
 
 
 def test_rejecting_the_bible_redoes_the_story_from_the_top(runner):

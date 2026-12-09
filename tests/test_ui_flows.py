@@ -106,7 +106,7 @@ def test_progress_counts_jobs_per_stage_and_draws_a_percentage(runner):
     p = overview.progress(s)
     stages = {x["key"]: x for x in p["stages"]}
     assert stages["story"]["state"] == "done" and stages["story"]["total"] > 0 and stages["story"]["done"] == stages["story"]["total"]
-    assert stages["gate2"]["state"] == "waiting" and stages["visual"]["state"] == "not started"
+    assert stages["gate2_script"]["state"] == "waiting" and stages["visual"]["state"] == "not started"
     assert 0 < p["percent"] < 100 and p["running"] is False and p["failure"] is None
     later = overview.progress({**s, "status": "done", "current_stage": "done"}, overview.stage_jobs(sid))
     assert later["percent"] == 100.0

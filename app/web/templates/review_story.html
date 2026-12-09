@@ -41,8 +41,9 @@
 {% if at_gate and can_decide %}
 <h2>Your decision</h2>
 <form class="stack" method="post" action="/productions/{{ s.id }}/gate/2" style="max-width:30rem">
-<label>Notes (needed to reject)<textarea name="notes" rows="3"></textarea></label>
-<label>If rejecting, what should be redone?<select name="target"><option value="">Choose…</option><option value="bible">The story bible (everything after it too)</option><option value="beats">The beat sheet and scripts</option><option value="scripts">Only the scripts</option></select></label>
-<div><button name="decision" value="approve">Approve the story</button> <button class="quiet" name="decision" value="reject">Reject</button></div></form>
+<input type="hidden" name="section" value="{{ section }}">
+{% if section == 'script' %}<label>Notes (needed to reject)<textarea name="notes" rows="3"></textarea></label>
+<label>If rejecting, what should be redone?<select name="target"><option value="">Choose…</option><option value="bible">The story bible (everything after it too)</option><option value="beats">The beat sheet and scripts</option><option value="scripts">Only the scripts</option></select></label>{% endif %}
+<div><button name="decision" value="approve">Approve the story</button>{% if section == 'script' %} <button class="quiet" name="decision" value="reject">Reject</button>{% endif %}</div></form>
 {% endif %}
 {% endblock %}

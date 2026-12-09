@@ -105,8 +105,7 @@ def llm_voice_profile(job: dict) -> dict:
     sid = job["series_id"]
     char = db.fetch_one("select * from characters where id = %s", (job["request"]["character_id"],))
     series = common.get_series(sid)
-    bible_char = next((c for c in (common.latest_bible(sid) or {"content": {"characters": []}})["content"]["characters"] if c["code"] == char["code"]), {})
-    material = (f"Character {char['code']} {char['name']}: {char['role']}, age {bible_char.get('age', 'adult')}, personality: {bible_char.get('personality', '')}.\n"
+    material = (f"Character {char['code']} {char['name']}: {char['role']}, age {char['age'] or 'adult'}, personality: {char['personality'] or ''}.\n"
                 f"Look: {char['visual_description']}\nDialogue language: {series['language']}." + _previous(job))
     profile, usage = llm.complete("writer", look.VOICE_INSTRUCTIONS, [{"role": "user", "content": material}], schema=VoiceProfile,
                                   fixture=lambda: _voice_fixture(series["language"], char["is_lead"]))

@@ -9,12 +9,13 @@ from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, Uplo
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 
 from app import db, decisions, intake, library
+from app.models.enums import STORY_SECTIONS, parse_gate
 from app.web.deps import get_current_user, require_decider
 from app.web.templating import templates
 
 router = APIRouter()
 
-STAGES = ["gate0", "gate1", "story", "gate2", "visual", "gate3", "build", "qa", "gate4", "gate5", "delivery", "done"]
+STAGES = ["gate0", "gate1", "story", "gate2_summary", "gate2_cast", "gate2_script", "visual", "gate3", "build", "qa", "gate4", "gate5", "delivery", "done"]
 
 
 def _read(files: list[UploadFile]) -> list[tuple[str, bytes]]:
@@ -106,16 +107,23 @@ def production_page(request: Request, series_id: uuid.UUID, user: dict = Depends
     return templates.TemplateResponse(request, "production.html", {
         "user": user, "s": s, "can_decide": can_decide, "tracker": overview.tracker(s), "progress": overview.progress(s), "episodes": overview.episode_grid(series_id), "spend": overview.spend(series_id),
         "activity": overview.activity(series_id),
-        "gate": int(s["current_stage"][4:]) if s["status"] == "waiting_gate" and s["current_stage"].startswith("gate") else None,
+        "gate": (parse_gate(s["current_stage"]) or (None, None))[0] if s["status"] == "waiting_gate" else None,
+        "gate_section": (parse_gate(s["current_stage"]) or (None, None))[1] if s["status"] == "waiting_gate" else None,
     })
 
 
 @router.get("/productions/{series_id}/review/story", response_class=HTMLResponse)
-def review_story(request: Request, series_id: uuid.UUID, user: dict = Depends(get_current_user)):
+@router.get("/productions/{series_id}/review/story/{section}", response_class=HTMLResponse)
+def review_story(request: Request, series_id: uuid.UUID, section: str = "", user: dict = Depends(get_current_user)):
     """Gate 2 review: logline, cast, beat sheet, scripts, wardrobe plan, originality report, placement plan."""
     s = db.fetch_one("select s.*, u.display_name owner_name from series s join users u on u.id = s.owner_id where s.id = %s", (series_id,))
     if s is None:
         raise HTTPException(404, "Production not found.")
+    parsed = parse_gate(s["current_stage"]) if s["status"] == "waiting_gate" else None
+    open_section = parsed[1] if parsed and parsed[0] == 2 else None
+    section = section or open_section or "script"            # no section in the address: the open one, else the last
+    if section not in STORY_SECTIONS:
+        raise HTTPException(404, "Unknown story section.")
     bible = db.fetch_one("select content, version from story_bibles where series_id = %s order by version desc limit 1", (series_id,))
     episodes = db.fetch_all("select number, batch, beat, script from episodes where series_id = %s order by number", (series_id,))
     wardrobe = db.fetch_all(
@@ -126,7 +134,7 @@ def review_story(request: Request, series_id: uuid.UUID, user: dict = Depends(ge
     can_decide = user["role"] == "admin" or s["owner_id"] == user["id"]
     return templates.TemplateResponse(request, "review_story.html", {
         "user": user, "s": s, "bible": bible and bible["content"], "episodes": episodes, "wardrobe": wardrobe, "originality": originality,
-        "placements": placements, "at_gate": s["status"] == "waiting_gate" and s["current_stage"] == "gate2", "can_decide": can_decide,
+        "placements": placements, "at_gate": open_section == section, "can_decide": can_decide, "section": section, "open_section": open_section,
     })
 
 
@@ -214,6 +222,7 @@ def decide_gate(
     story_text: str = Form(""),
     redo: list[str] = Form(default=[]),
     image_model: str = Form(""),
+    section: str = Form(""),
 ):
     target = target or ",".join(redo)          # the review page sends one checkbox per asset to redo
     try:
@@ -224,7 +233,7 @@ def decide_gate(
         raise HTTPException(400, "voices must be a JSON object of character code to voice id.") from None
     try:
         with db.transaction() as conn:
-            decisions.decide_gate(conn, ctx["series"]["id"], ctx["user"]["id"], n, decision, notes, target, voice_map, story_text, image_model)
+            decisions.decide_gate(conn, ctx["series"]["id"], ctx["user"]["id"], n, decision, notes, target, voice_map, story_text, image_model, section)
     except decisions.DecisionError as exc:
         _fail(exc)
     return RedirectResponse(f"/productions/{ctx['series']['id']}", status_code=303)

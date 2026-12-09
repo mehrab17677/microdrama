@@ -8,6 +8,7 @@ from psycopg.types.json import Jsonb
 
 from app import audit
 from app.graphs import common
+from app.models.enums import STORY_SECTIONS, parse_gate, story_stage
 
 DISCARD_CATEGORIES = ("story", "look", "voice", "quality", "cost")
 REJECT_TARGETS = ("bible", "beats", "scripts")
@@ -19,13 +20,14 @@ class DecisionError(Exception):
         self.status, self.detail = status, detail
 
 
-def _commit(conn, series_id, user_id, gate: int, decision: str, notes: str | None, payload: dict, audit_detail: dict | None = None) -> None:
+def _commit(conn, series_id, user_id, gate: int, decision: str, notes: str | None, payload: dict, audit_detail: dict | None = None, section: str | None = None) -> None:
     """The transaction from guide 12.5. The caller has already locked the series row and checked the gate."""
-    rnd = conn.execute("select coalesce(max(round), 0) + 1 r from gate_decisions where series_id = %s and gate = %s", (series_id, gate)).fetchone()["r"]
+    rnd = conn.execute("select coalesce(max(round), 0) + 1 r from gate_decisions where series_id = %s and gate = %s and coalesce(section, '') = %s",
+                       (series_id, gate, section or "")).fetchone()["r"]
     try:
         with conn.transaction():  # a savepoint, so a duplicate decision can be reported as 409
-            conn.execute("insert into gate_decisions (series_id, gate, round, decision, notes, decided_by) values (%s, %s, %s, %s, %s, %s)",
-                         (series_id, gate, rnd, decision, notes or None, user_id))
+            conn.execute("insert into gate_decisions (series_id, gate, section, round, decision, notes, decided_by) values (%s, %s, %s, %s, %s, %s, %s)",
+                         (series_id, gate, section, rnd, decision, notes or None, user_id))
     except psycopg.errors.UniqueViolation:
         raise DecisionError(409, "This gate was already decided.") from None
     conn.execute("update series set status = 'running', updated_at = now() where id = %s", (series_id,))
@@ -34,16 +36,25 @@ def _commit(conn, series_id, user_id, gate: int, decision: str, notes: str | Non
         "insert into graph_commands (series_id, graph, thread_id, kind, payload, created_at) values (%s, 'production', %s, 'resume', %s, clock_timestamp())",
         (series_id, row["thread_id"], Jsonb(payload)),
     )
-    audit.log(conn, user_id, "gate.decide", series_id, {"gate": gate, "decision": decision, **(audit_detail or {})})
+    audit.log(conn, user_id, "gate.decide", series_id, {"gate": gate, **({"section": section} if section else {}), "decision": decision, **(audit_detail or {})})
 
 
-def _lock_gate(conn, series_id, gate: int) -> dict:
+def _lock_gate(conn, series_id, gate: int, section: str | None = None) -> dict:
+    """Lock the series row and check that this gate (and, for the story review, this section) is the open one."""
     s = conn.execute("select * from series where id = %s for update", (series_id,)).fetchone()
     if s is None:
         raise DecisionError(404, "Production not found.")
-    if s["status"] != "waiting_gate" or s["current_stage"] != f"gate{gate}":
+    expected = story_stage(section) if section else f"gate{gate}"
+    if s["status"] != "waiting_gate" or s["current_stage"] != expected:
         raise DecisionError(409, "This gate was already decided.")
     return s
+
+
+def open_story_section(conn, series_id) -> str | None:
+    """The story-review section that is open now ('summary', 'cast' or 'script'), or None."""
+    row = conn.execute("select status, current_stage from series where id = %s", (series_id,)).fetchone()
+    parsed = parse_gate(row["current_stage"]) if row and row["status"] == "waiting_gate" else None
+    return parsed[1] if parsed and parsed[0] == 2 else None
 
 
 def look_targets(conn, series_id, target: str) -> list[str]:
@@ -59,13 +70,24 @@ def look_targets(conn, series_id, target: str) -> list[str]:
 
 
 def decide_gate(conn, series_id, user_id, gate: int, decision: str, notes: str = "", target: str = "", voices: dict | None = None, story_text: str | None = None,
-                image_model: str = "") -> dict:
-    """resume_gate for gates 1, 2, 3 and 5. Returns the payload sent to the graph."""
+                image_model: str = "", section: str = "") -> dict:
+    """resume_gate for gates 1, 2, 3 and 5. Returns the payload sent to the graph. Gate 2 is decided per section
+    (summary, cast, script); without a section the one that is open now is meant."""
     if gate not in (1, 2, 3, 5):
         raise DecisionError(400, "Gates 0 and 4 are not decided here.")
-    s = _lock_gate(conn, series_id, gate)
+    section = (section or "").strip() or None
+    if gate == 2:
+        if section is None:
+            section = open_story_section(conn, series_id)
+        if section is None:
+            raise DecisionError(409, "This gate was already decided.")
+        if section not in STORY_SECTIONS:
+            raise DecisionError(400, f"Choose a story section: {', '.join(STORY_SECTIONS)}.")
+    elif section:
+        raise DecisionError(400, f"Gate {gate} has no sections.")
+    s = _lock_gate(conn, series_id, gate, section)
     notes, target = (notes or "").strip(), (target or "").strip()
-    allowed = {1: ("approve",), 2: ("approve", "reject"), 3: ("approve", "reject"), 5: ("approve",)}[gate]
+    allowed = {1: ("approve",), 2: ("approve",) if section != "script" else ("approve", "reject"), 3: ("approve", "reject"), 5: ("approve",)}[gate]
     if decision not in allowed:
         raise DecisionError(400, f"Gate {gate} accepts: {', '.join(allowed)}.")
 
@@ -107,6 +129,8 @@ def decide_gate(conn, series_id, user_id, gate: int, decision: str, notes: str =
             audit.log(conn, None, "note:reviewer_look", series_id, {"text": notes})
 
     payload = {"type": "gate", "gate": gate, "decision": decision, "notes": notes, "target": target}
+    if section:
+        payload["section"] = section
     if gate == 3 and decision == "reject":
         payload["image_model"] = image_model or ""
     if gate == 3 and decision == "approve":
@@ -114,7 +138,7 @@ def decide_gate(conn, series_id, user_id, gate: int, decision: str, notes: str =
     detail = {"target": target} if target else None
     if payload.get("image_model"):
         detail = {**(detail or {}), "image_model": payload["image_model"]}
-    _commit(conn, series_id, user_id, gate, decision, notes, payload, detail)
+    _commit(conn, series_id, user_id, gate, decision, notes, payload, detail, section)
     return payload
 
 

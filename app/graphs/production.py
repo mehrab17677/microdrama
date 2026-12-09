@@ -27,7 +27,7 @@ from app.jobs import ledger
 from app.feedback import STORY_DECLINE
 from app.media import durations
 from app.media.routing import method_tier
-from app.models.enums import AlertKind
+from app.models.enums import AlertKind, story_stage
 from app.qa import face
 from app.stages import look as look_stage
 from app.stages import validation
@@ -55,9 +55,9 @@ def make_wait(name: str):
     return node
 
 
-def make_gate(n: int):
+def make_gate(n: int, section: str | None = None):
     def node(state):
-        payload = interrupt({"type": "human_gate", "gate": n})
+        payload = interrupt({"type": "human_gate", "gate": n, **({"section": section} if section else {})})
         return {"last_resume": payload}
     return node
 
@@ -122,27 +122,29 @@ def add_step(g: StateGraph, name: str, stage: str | None, items_fn: Callable, ne
     g.add_conditional_edges(f"wait_{name}", after_wait(name, next_))
 
 
-def make_prepare_gate(n: int, stage_note: str, link: str, before: Callable | None = None):
+def make_prepare_gate(n: int, stage_note: str, link: str, before: Callable | None = None, section: str | None = None):
+    stage = story_stage(section) if section else f"gate{n}"
+
     def node(state):
         sid, batch, _ = _ids(state)
         if _dead(sid):
             return {}
         s = get_series(sid)
-        already = s["status"] == "waiting_gate" and s["current_stage"] == f"gate{n}"
+        already = s["status"] == "waiting_gate" and s["current_stage"] == stage
         if before and not already:
             before(sid, batch)
         with db.transaction() as conn:
-            conn.execute("update series set status = 'waiting_gate', current_stage = %s, waiting_group = null, updated_at = now() where id = %s", (f"gate{n}", sid))
+            conn.execute("update series set status = 'waiting_gate', current_stage = %s, waiting_group = null, updated_at = now() where id = %s", (stage, sid))
             if not already:
                 alerts.notify(common.recipients(conn, sid), AlertKind.gate_open, stage_note, link.format(id=sid), sid, conn=conn)
         return {}
-    node.__name__ = f"prepare_gate{n}"
+    node.__name__ = f"prepare_gate{n}" + (f"_{section}" if section else "")
     return node
 
 
-def gate_payload(state, gate: int) -> dict | None:
+def gate_payload(state, gate: int, section: str | None = None) -> dict | None:
     p = state.get("last_resume") or {}
-    return p if p.get("type") == "gate" and p.get("gate") == gate else None
+    return p if p.get("type") == "gate" and p.get("gate") == gate and p.get("section") == section else None
 
 
 # ------------------------------------------------------------------ story stage nodes
@@ -231,17 +233,33 @@ def after_beats(state):
     return "enq_placement" if get_series(state["series_id"])["category"] == "ad_placement" else "validate_beats"
 
 
-def route_gate2(state):
-    p = gate_payload(state, 2)
+def after_story_checks(state):
+    """The first time the story is ready the reviewer starts at the summary; after a rejection of the scripts or the beats the earlier sections stay approved."""
+    done = db.fetch_one("select 1 from gate_decisions where series_id = %s and gate = 2 and section = 'summary' and decision = 'approve'", (state["series_id"],))
+    return "prepare_gate2_script" if done else "prepare_gate2_summary"
+
+
+def route_gate2_summary(state):
+    p = gate_payload(state, 2, "summary")
+    return "prepare_gate2_cast" if p and p["decision"] == "approve" else "gate2_summary"
+
+
+def route_gate2_cast(state):
+    p = gate_payload(state, 2, "cast")
+    return "prepare_gate2_script" if p and p["decision"] == "approve" else "gate2_cast"
+
+
+def route_gate2_script(state):
+    p = gate_payload(state, 2, "script")
     if not p:
-        return "gate2"
+        return "gate2_script"
     return "enq_traits" if p["decision"] == "approve" else "reject_story"
 
 
 def reject_story(state):
     """Reset what the rejected target produced so its step runs again (reviewer notes are already stored)."""
     sid, _, _ = _ids(state)
-    target = (gate_payload(state, 2) or {}).get("target")
+    target = (gate_payload(state, 2, "script") or {}).get("target")
     with db.transaction() as conn:
         if target == "bible":
             conn.execute("delete from episodes where series_id = %s", (sid,))
@@ -257,7 +275,7 @@ def reject_story(state):
 
 
 def route_reject_story(state):
-    return {"bible": "enq_bible", "beats": "enq_beats", "scripts": "enq_scripts"}.get((gate_payload(state, 2) or {}).get("target"), "enq_bible")
+    return {"bible": "enq_bible", "beats": "enq_beats", "scripts": "enq_scripts"}.get((gate_payload(state, 2, "script") or {}).get("target"), "enq_bible")
 
 
 # ------------------------------------------------------------------ look stage nodes
@@ -747,11 +765,15 @@ def build_production_graph() -> StateGraph:
     g.add_conditional_edges("validate_beats", route_validate_beats)
     add_step(g, "scripts", "story", W.scripts_items, "enq_continuity")
     add_step(g, "continuity", "story", W.continuity_items, "enq_story_checks")
-    add_step(g, "story_checks", "story", W.story_check_items, "prepare_gate2")
-    g.add_node("prepare_gate2", make_prepare_gate(2, "The story is ready for your review.", "/productions/{id}/review/story"))
-    g.add_node("gate2", make_gate(2))
-    g.add_edge("prepare_gate2", "gate2")
-    g.add_conditional_edges("gate2", route_gate2)
+    add_step(g, "story_checks", "story", W.story_check_items, after_story_checks)
+    # the story review has three sections, decided in order (summary, then cast, then beats and scripts)
+    for section, note, route in (("summary", "The series summary is ready for your review.", route_gate2_summary),
+                                 ("cast", "The characters, sets and wardrobe are ready for your review.", route_gate2_cast),
+                                 ("script", "The beat sheet and scripts are ready for your review.", route_gate2_script)):
+        g.add_node(f"prepare_gate2_{section}", make_prepare_gate(2, note, f"/productions/{{id}}/review/story/{section}", section=section))
+        g.add_node(f"gate2_{section}", make_gate(2, section))
+        g.add_edge(f"prepare_gate2_{section}", f"gate2_{section}")
+        g.add_conditional_edges(f"gate2_{section}", route)
     g.add_node("reject_story", reject_story)
     g.add_conditional_edges("reject_story", route_reject_story)
 

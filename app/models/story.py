@@ -26,6 +26,7 @@ class CharacterDef(BaseModel):
     personality: str
     visual_description: str      # 35 to 80 words, physical and styling only
     speaks: bool
+    speech_style: str = ""       # how the character talks: fillers, pace, habits (read by the script writer)
 
 
 class SetDef(BaseModel):
@@ -45,6 +46,51 @@ class StoryBible(BaseModel):
     sets: list[SetDef]           # 4 to 8 items
     episode_count: int           # 45 to 50
     series_summary: str          # about 300 words
+
+
+class SeriesSummary(BaseModel):
+    """Gate 2a: the series-level fields. What the summary model returns and what a reviewer edits."""
+    title: str
+    logline: str
+    tone: str
+    central_conflict: str
+    world_rules: list[str]
+    episode_count: int           # 45 to 50
+    series_summary: str          # about 300 words
+
+
+class CastOut(BaseModel):
+    """Gate 2b, first part: the characters and the recurring sets."""
+    characters: list[CharacterDef]
+    sets: list[SetDef]           # 4 to 8 items
+
+
+class OutfitOut(BaseModel):
+    character_code: str
+    code: str                    # 'W01', per character
+    description: str
+
+
+class OutfitCatalogue(BaseModel):
+    """Gate 2b, second part: the outfits of every character. Which scene wears which outfit is decided after the scripts exist."""
+    items: list[OutfitOut]
+
+
+class CastRegenOut(BaseModel):
+    """Only the rows a reviewer asked to have written again (any list may be empty)."""
+    characters: list[CharacterDef]
+    sets: list[SetDef]
+    outfits: list[OutfitOut]
+
+
+class OutfitAssignment(BaseModel):
+    character_code: str
+    outfit_code: str
+    scenes: list["SceneRef"]
+
+
+class OutfitAssignPlan(BaseModel):
+    assignments: list[OutfitAssignment]
 
 
 class PlacementBeat(BaseModel):
@@ -181,3 +227,6 @@ class PlotCheck(BaseModel):
     same_story: bool
     nearest_source_id: str | None
     reason: str
+
+
+OutfitAssignment.model_rebuild()

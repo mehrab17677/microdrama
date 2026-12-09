@@ -101,7 +101,7 @@
    <a class="prod {{ 'on' if cur == p.id|string and path == '/productions/' ~ p.id }}" href="/productions/{{ p.id }}" title="{{ p.title or '(untitled)' }}"><span class="dot {{ p.status }}"></span><span class="t">{{ p.title or '(untitled)' }}</span></a>
    {% if cur == p.id|string %}<div class="sub">
     <a href="/productions/{{ p.id }}" class="{{ 'on' if path == '/productions/' ~ p.id }}">Overview</a>
-    <a href="/productions/{{ p.id }}/review/story" class="{{ 'on' if path.endswith('/review/story') }}">Story review</a>
+    <a href="/productions/{{ p.id }}/review/story" class="{{ 'on' if '/review/story' in path }}">Story review</a>
     <a href="/productions/{{ p.id }}/review/look" class="{{ 'on' if path.endswith('/review/look') }}">Look review</a>
     <a href="/productions/{{ p.id }}/review/episodes" class="{{ 'on' if path.endswith('/review/episodes') }}">Episodes review</a>
     <a href="/productions/{{ p.id }}/delivery" class="{{ 'on' if '/delivery' in path }}">Delivery</a></div>{% endif %}

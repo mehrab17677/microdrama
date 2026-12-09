@@ -6,8 +6,9 @@ from decimal import Decimal
 
 from app import db
 
-STAGES = ["gate0", "gate1", "story", "gate2", "visual", "gate3", "build", "qa", "gate4", "gate5", "delivery", "done"]
-STAGE_LABELS = {"gate0": "Gate 0 category", "gate1": "Gate 1 intake", "story": "Story", "gate2": "Gate 2 story review", "visual": "Look", "gate3": "Gate 3 look review",
+STAGES = ["gate0", "gate1", "story", "gate2_summary", "gate2_cast", "gate2_script", "visual", "gate3", "build", "qa", "gate4", "gate5", "delivery", "done"]
+STAGE_LABELS = {"gate0": "Gate 0 category", "gate1": "Gate 1 intake", "story": "Story", "gate2_summary": "Gate 2a series summary", "gate2_cast": "Gate 2b characters, sets, wardrobe",
+                "gate2_script": "Gate 2c beat sheet and scripts", "visual": "Look", "gate3": "Gate 3 look review",
                 "build": "Build", "qa": "QA", "gate4": "Gate 4 pilot", "gate5": "Gate 5 final cut", "delivery": "Delivery", "done": "Done"}
 AVERAGE_EPISODE_SECONDS = 82.5   # the middle of the 75 to 90 s target, used until an episode has a measured runtime
 BUDGET_MARKS = (1.0, 1.25)
@@ -170,7 +171,7 @@ def waiting_for(user: dict) -> list[dict]:
             out.append({"id": r["id"], "title": r["title"], "what": "Budget approval needed", "link": f"/productions/{r['id']}"})
         else:
             gate = r["current_stage"]
-            link = {"gate2": "review/story", "gate3": "review/look", "gate4": "review/episodes", "gate5": "review/episodes"}.get(gate, "")
+            link = {"gate2_summary": "review/story/summary", "gate2_cast": "review/story/cast", "gate2_script": "review/story/script", "gate3": "review/look", "gate4": "review/episodes", "gate5": "review/episodes"}.get(gate, "")
             out.append({"id": r["id"], "title": r["title"], "what": STAGE_LABELS.get(gate, gate), "link": f"/productions/{r['id']}" + (f"/{link}" if link else "")})
     return out
 

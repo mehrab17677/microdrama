@@ -92,11 +92,13 @@ def get_verdict(series_id, node: str) -> str:
     return latest_note(series_id, f"verdict:{node}")
 
 
-def gate_revs(series_id, gate: int) -> int:
+def gate_revs(series_id, gate: int, section: str | None = None) -> int:
     """How many times this gate sent work back (rejections, feedback): requests carry it so redone work
-    is new work. An approval does not count, so finished steps stay finished."""
+    is new work. An approval does not count, so finished steps stay finished. The story review counts per
+    section when one is given (a regeneration in a later section must not make an earlier step run again)."""
     return db.fetch_one(
-        "select count(*) n from gate_decisions where series_id = %s and gate = %s and decision not in ('approve','continue')", (series_id, gate)
+        "select count(*) n from gate_decisions where series_id = %s and gate = %s and decision not in ('approve','continue')"
+        " and (%s::text is null or section = %s)", (series_id, gate, section, section)
     )["n"]
 
 
@@ -109,10 +111,7 @@ def latest_bible(series_id) -> dict | None:
 
 
 def speaking_codes(series_id) -> set[str]:
-    bible = latest_bible(series_id)
-    if not bible:
-        return set()
-    return {c["code"] for c in bible["content"].get("characters", []) if c.get("speaks", True)}
+    return {r["code"] for r in db.fetch_all("select code from characters where series_id = %s and speaks", (series_id,))}
 
 
 def batch_episodes(series_id, batch: str, statuses: tuple[str, ...] | None = None) -> list[dict]:

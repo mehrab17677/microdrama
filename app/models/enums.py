@@ -27,7 +27,9 @@ class SeriesStage(StrEnum):
     gate0 = "gate0"
     gate1 = "gate1"
     story = "story"
-    gate2 = "gate2"
+    gate2_summary = "gate2_summary"
+    gate2_cast = "gate2_cast"
+    gate2_script = "gate2_script"
     visual = "visual"
     gate3 = "gate3"
     build = "build"
@@ -203,3 +205,22 @@ class AlertKind(StrEnum):
     feedback_status = "feedback_status"
     gate_reminder = "gate_reminder"
     access_request = "access_request"
+
+
+# Gate 2 (story review) has three sections, decided in this order. Gates 3, 4 and 5 have no sections.
+STORY_SECTIONS = ("summary", "cast", "script")
+
+
+def story_stage(section: str) -> str:
+    return f"gate2_{section}"
+
+
+def parse_gate(stage: str) -> tuple[int, str | None] | None:
+    """'gate2_cast' -> (2, 'cast'); 'gate3' -> (3, None); a stage that is not a gate -> None."""
+    if not stage or not stage.startswith("gate"):
+        return None
+    number, _, section = stage[4:].partition("_")
+    try:
+        return int(number), (section or None)
+    except ValueError:
+        return None

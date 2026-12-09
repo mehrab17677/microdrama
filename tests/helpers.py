@@ -30,22 +30,48 @@ def step(runner) -> int:
     return moved
 
 
+def _approve_open_story_section(s) -> bool:
+    """For tests that only want the finished story: approve the summary and cast sections when they open."""
+    if s["status"] == "waiting_gate" and s["current_stage"] in ("gate2_summary", "gate2_cast"):
+        from app import decisions
+
+        with db.transaction() as conn:
+            decisions.decide_gate(conn, s["id"], s["owner_id"], 2, "approve")
+        return True
+    return False
+
+
 def drive(runner, series_id, until, max_turns: int = 600):
-    """Advance until `until(series_row)` is true. Fails with a snapshot if it stalls."""
+    """Advance until `until(series_row)` is true. Fails with a snapshot if it stalls. `at_gate(2)` means the whole story review is ready
+    (the last section is open): the earlier sections are approved on the way."""
+    auto = getattr(until, "auto_approve_story", False)
     for _ in range(max_turns):
         s = db.fetch_one("select * from series where id = %s", (series_id,))
         if until(s):
             return s
+        if auto and _approve_open_story_section(s):
+            continue
         if step(runner) == 0:
             s = db.fetch_one("select * from series where id = %s", (series_id,))
             if until(s):
                 return s
+            if auto and _approve_open_story_section(s):
+                continue
             raise AssertionError("stalled: " + snapshot(series_id))
     raise AssertionError("too many turns: " + snapshot(series_id))
 
 
+STORY_GATES = {"2a": "gate2_summary", "2b": "gate2_cast", "2c": "gate2_script", 2: "gate2_script"}
+
+
 def at_gate(n):
-    return lambda s: s["status"] == "waiting_gate" and s["current_stage"] == f"gate{n}"
+    """A gate is open. 2a, 2b and 2c are the story-review sections; plain 2 is the last one (the story is complete), approving the earlier ones on the way."""
+    stage = STORY_GATES.get(n, f"gate{n}")
+
+    def predicate(s):
+        return s["status"] == "waiting_gate" and s["current_stage"] == stage
+    predicate.auto_approve_story = n == 2
+    return predicate
 
 
 def is_status(*names):

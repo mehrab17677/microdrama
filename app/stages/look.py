@@ -68,13 +68,9 @@ TAG_INSTRUCTIONS = """Turn each line's free-text emotion into a short English au
 
 
 def character_refs(series_id) -> dict:
-    """character id -> brief_refs row, joined through the bible's slot_role to the intake role label."""
-    bible = common.latest_bible(series_id)
-    if not bible:
-        return {}
-    slot_by_code = {c["code"]: c.get("slot_role") for c in bible["content"].get("characters", [])}
+    """character id -> brief_refs row, joined through the character's slot_role to the intake role label."""
     refs = {r["role_label"]: r for r in db.fetch_all("select * from brief_refs where series_id = %s and kind = 'character'", (series_id,))}
-    return {c["id"]: refs[slot_by_code[c["code"]]] for c in db.fetch_all("select id, code from characters where series_id = %s", (series_id,)) if slot_by_code.get(c["code"]) in refs}
+    return {c["id"]: refs[c["slot_role"]] for c in db.fetch_all("select id, slot_role from characters where series_id = %s", (series_id,)) if c["slot_role"] in refs}
 
 
 def fetch_bytes(key: str) -> bytes:

@@ -45,17 +45,18 @@
 <div class="tile" data-episode="{{ e.number }}" style="border:1px solid #ddd;border-radius:6px;padding:.4rem .5rem;background:#fff"><strong>{{ e.number }}</strong> <small>{{ e.batch }}</small><br><small>{{ e.status|replace('_', ' ') }}</small><br><small>{{ e.shots_ready }}/{{ e.shots_total }} shots ready</small></div>
 {% else %}<p>No episodes yet.</p>{% endfor %}</div>
 
-{% if gate == 2 %}<p><a href="/productions/{{ s.id }}/review/story"><button type="button">Review the story</button></a></p>{% endif %}
+{% if gate == 2 %}<p><a href="/productions/{{ s.id }}/review/story/{{ gate_section }}"><button type="button">Review the story</button></a></p>{% endif %}
 {% if gate == 3 %}<p><a href="/productions/{{ s.id }}/review/look"><button type="button">Review the look</button></a></p>{% endif %}
 {% if gate in (4, 5) %}<p><a href="/productions/{{ s.id }}/review/episodes"><button type="button">Review the episodes</button></a></p>{% endif %}
 {% if can_decide and gate and gate not in (4, 5) %}
 <h2>Gate {{ gate }}</h2>
 <form class="stack" method="post" action="/productions/{{ s.id }}/gate/{{ gate }}">
+{% if gate_section %}<input type="hidden" name="section" value="{{ gate_section }}">{% endif %}
 {% if gate == 1 %}<label>Edited story<textarea name="story_text" rows="8"></textarea></label>{% endif %}
 <label>Notes<input name="notes"></label>
-{% if gate == 2 %}<label>If rejecting, redo (bible, beats, scripts)<input name="target"></label>{% endif %}
+{% if gate == 2 and gate_section == 'script' %}<label>If rejecting, redo (bible, beats, scripts)<input name="target"></label>{% endif %}
 {% if gate == 3 %}<label>Voices as JSON: {"CH01": "voice id"}<input name="voices"></label><label>If rejecting, asset ids (comma separated)<input name="target"></label>{% endif %}
-<button name="decision" value="approve">Approve</button>{% if gate in (2, 3) %} <button class="quiet" name="decision" value="reject">Reject</button>{% endif %}</form>
+<button name="decision" value="approve">Approve</button>{% if gate == 3 or (gate == 2 and gate_section == 'script') %} <button class="quiet" name="decision" value="reject">Reject</button>{% endif %}</form>
 {% endif %}
 
 <h2>Activity</h2>
