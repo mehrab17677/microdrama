@@ -1,4 +1,5 @@
-"""Video models after Seedance 1.5 Pro was removed from fal (11 Nov 2026): Kling V3 Pro for tiers A, B2 and C, Seedance 2.0 image-to-video as the fallback."""
+"""Video models after Seedance 1.5 Pro was removed from fal (11 Nov 2026): Kling V3 Pro for tiers A, B2 and C, Seedance 2.0 image-to-video as the fallback.
+Since 10 Dec 2026 Happy Wan (A) and MAGI-2 (B2, C) lead on Higgsfield; Kling V3 Pro is what fal renders when a clip fails over."""
 import pytest
 from test_phase5 import env  # noqa: F401 (fixture)
 
@@ -23,15 +24,15 @@ def test_every_fal_endpoint_the_app_calls_is_a_known_live_one():
     assert set(falmedia.ENDPOINT_BY_MODEL_KEY.values()) <= set(live.values())
 
 
-def test_tier_a_uses_kling_4_b2_and_c_use_kling_v3_and_every_fallback_uses_seedance_2():
-    assert routing.model_key("A") == "kling_v4" and routing.model_key("B2") == routing.model_key("C") == "kling_v3_pro" and routing.model_key("B1") == "kling_avatar_v2_pro"
+def test_tier_a_uses_happy_wan_b2_and_c_use_magi_2_and_every_fallback_uses_seedance_2():
+    assert routing.model_key("A") == "happy_wan" and routing.model_key("B2") == routing.model_key("C") == "magi_2" and routing.model_key("B1") == "kling_avatar_v2_pro"
     assert [routing.method_tier(t, True, 1) for t in ("A", "B1", "B2", "C")] == ["S", "B2", "S", "S"]
     assert routing.model_key("A", True) == routing.model_key("B2", True, 1) == routing.model_key("C", True, 1) == "seedance_2_0_i2v"
-    assert routing.model_key("B1", True, 1) == "kling_v3_pro"                                                # the avatar's fallback is a silent Kling clip, then lip-sync
+    assert routing.model_key("B1", True, 1) == "magi_2"                                                      # the avatar's fallback is a silent MAGI-2 clip, then lip-sync
     assert routing.needs_lipsync("A", 1, True) and not routing.needs_lipsync("A", 0, True) and routing.needs_lipsync("B2", 2) and routing.needs_lipsync("C", 1)
 
 
-def test_kling_requests_carry_audio_only_for_shots_with_no_speech_and_lock_the_camera_in_words():
+def test_fal_requests_are_kling_v3_pro_and_carry_audio_only_for_shots_with_no_speech_and_lock_the_camera_in_words():
     silent = requests.video_request("A", shot(0), "She looks out of the window.", True)
     assert silent["endpoint"] == falmedia.KLING_V3
     assert silent["arguments"] == {"prompt": "She looks out of the window. The camera does not move.", "start_image_key": "k/kf.png", "duration": "8", "generate_audio": True}
@@ -52,7 +53,7 @@ def test_the_fallback_request_is_seedance_2_image_to_video_at_1080p_9_16():
 
 
 def test_seedance_2_needs_at_least_four_seconds_like_the_other_main_methods():
-    assert durations.render_seconds("S", 1.2) == 4 and durations.render_seconds("S", 12.0) == 10 and durations.render_seconds("A", 2.0) == 4 and durations.render_seconds("C", 1.0) == 3
+    assert durations.render_seconds("S", 1.2) == 4 and durations.render_seconds("S", 12.0) == 10 and durations.render_seconds("A", 2.0) == 4 and durations.render_seconds("C", 1.0) == 4 and durations.render_seconds("B2", 1.0) == 4   # MAGI-2 starts at 4 s
 
 
 def test_what_each_method_costs_per_shot_when_every_model_runs_on_fal(env):

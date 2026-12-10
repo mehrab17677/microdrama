@@ -364,7 +364,7 @@ class VideoClip:
         if job.get("vendor") == "higgsfield":
             try:
                 return higgsfield.submit(job["endpoint"], media_requests.resolve_keys(req["arguments"]), idempotency_key=str(job["id"]))
-            except (higgsfield.OutOfCredit, higgsfield.Unavailable) as exc:
+            except (higgsfield.OutOfCredit, higgsfield.Unavailable, higgsfield.ModelUnavailable) as exc:
                 fo = req.get("failover")
                 if not fo or not providers.failover_enabled():
                     raise
@@ -397,7 +397,7 @@ class VideoClip:
                 conn.execute("update shots set raw_clip_r2_key = %s, status = 'rendered', spec = spec || %s where id = %s", (key, marker, shot["id"]))
             else:
                 conn.execute("update shots set raw_clip_r2_key = %s, final_clip_r2_key = %s, status = 'ready', spec = spec || %s where id = %s", (key, key, marker, shot["id"]))
-        model = req.get("model_key") or "kling_v3_pro"
+        model = req.get("model_key") or "magi_2"
         seconds = float(shot["planned_duration"]) if model == "kling_avatar_v2_pro" else float(req.get("seconds") or shot["render_duration"])
         cost = media_costs.clip_price(model, duration=seconds, audio=bool(req.get("audio")), quality=quality, vendor=vendor) if model != "kling_avatar_v2_pro" \
             else falmedia.estimate_cost(model, duration=seconds)

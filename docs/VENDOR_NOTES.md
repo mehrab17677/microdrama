@@ -273,6 +273,15 @@ return HTTP 400 for a missing required field of my minimal test body). Full refe
 - Prices (estimate endpoint, USD per output second): Kling 4.0 0.1257 (720p) and 0.1879 (1080p); Kling 3.0 Pro 0.0962 (1080p, sound off); Kling 3.0 Standard 0.0714 (720p); Seedance 2.0 0.0804, 0.1735, 0.4293 (480p, 720p, 1080p).
 
 
+## Happy Wan and MAGI-2 on Higgsfield, 10 Dec 2026 (replace Kling 4.0 and Kling 3.0 Pro)
+
+Read from the model pages on open.higgsfield.ai (API reference and playground). No clip was generated (no credit). The free estimate endpoint was called on 10 Dec 2026: Happy Wan returned its price description (480p $0.05, 720p $0.10, 1080p $0.20 per second); MAGI-2 returned `model_unavailable`.
+
+- **Happy Wan image-to-video** (`alibaba/happy-wan/image-to-video`, Alibaba): `prompt` (1 to 25,000 characters, required), `image_url` and/or `end_image_url` (at least one), `duration` integer 2 to 45 (no automatic `-1`), `resolution` 480p/720p/1080p (default 1080p), `aspect_ratio` auto/21:9/16:9/4:3/1:1/3:4/9:16 (default auto), `generate_audio` (default true), `mode` fixed to `i2v` (omit). No seed. Price per output second 0.05 / 0.10 / 0.20, the same with or without sound. We send `9:16` explicitly. There is also a Happy Wan **Prime** (0.068 to 0.28 per second, not used).
+- **MAGI-2 image-to-video** (`sand/magi-2/image-to-video`, Sand AI): `image_url` (required, start frame), `end_image_url`, `prompt` (1 to 15,000), `duration` 4 to 30 (default 5), `resolution` **1080p only**, `aspect_ratio` 21:9/16:9/4:3/1:1/3:4/9:16 (**default 16:9**: always send it), `generate_audio` (default true), `seed` 0 to 4294967295. USD 0.08 per second, sound included. **One generation at a time per account across its three modes** (text, image, reference); further requests wait in Higgsfield's queue. Reference inputs (image under 30 MB, video MP4/MOV up to 200 MB and 2 to 30 s, audio up to 15 MB) must be public https URLs. The model page shows "Contact Sales"; an earlier attempt returned `model_unavailable`, which the client now maps to `ModelUnavailable` (the clip fails over to fal).
+- Differences from the Kling models they replace: tier A costs more at 1080p (0.20 against 0.1879); MAGI-2 has no 720p, so no draft tier (pilot clips are final); minimum clip lengths are 2 s (Happy Wan) and 4 s (MAGI-2), so `render_seconds` for tier C is now 4 (was 3); the prompt limits are far larger than Kling 3.0's 2,500 characters (fal's Kling V3 Pro, used on failover, still has 2,500: the app cuts there).
+
+
 ## ElevenLabs speech tags (read 9 Dec 2026, docs and blog; nothing here was run against the real API)
 
 - Eleven v3 and v4 **do not support SSML `<break>`**. Pauses come from ellipses, dashes, line breaks and the `[pause]` tag; too many break tags in one generation make the voice speed up or add artefacts.

@@ -11,7 +11,7 @@ def clip_price(model_key: str, *, duration: float, audio: bool = False, quality:
     vendor = vendor or providers.video_vendor(model_key)
     if vendor == "higgsfield" and model_key in higgsfield.ENDPOINT_BY_MODEL_KEY:
         return higgsfield.estimate_cost(model_key, duration=duration, audio=audio, quality=quality)
-    if model_key == "kling_v4":            # on fal tier A is Kling V3 Pro
+    if model_key in ("happy_wan", "magi_2"):   # fal has neither here: the failover model is Kling V3 Pro (sound on only when nobody speaks)
         model_key = "kling_v3_pro"
     return falmedia.estimate_cost(model_key, duration=duration, audio=audio)
 
@@ -27,7 +27,7 @@ def shot_clip_cost(tier: str, planned: float, render: int, line_count: int, fall
         return falmedia.estimate_cost(key, duration=planned)                       # audio seconds (fal)
     if tier == "S":
         return clip_price(key, duration=render, quality=quality)                   # Seedance 2.0: one price per second, audio included
-    return clip_price(key, duration=render, audio=(line_count == 0), quality=quality)   # Kling: native sound only when nobody speaks
+    return clip_price(key, duration=render, audio=(line_count == 0), quality=quality)   # Happy Wan and MAGI-2: one price, sound included (audio only matters on fal)
 
 
 def shot_lipsync_cost(tier: str, line_count: int, render: int, fallback_used: bool = False, engine: str = "kling") -> float:

@@ -6,20 +6,21 @@ TIER_BY_TYPE = {
     "hero": "C",
     "static_insert": "INSERT",
 }
-# Seedance 1.5 Pro (the old model for tiers A and B2) was removed from fal on 11 Nov 2026. Tier A (no speech) now uses Kling 4.0; tiers B2 and C use Kling V3 Pro
-# (sound off for a shot that is lip-synced afterwards, on for one with no speech); method "S", Seedance 2.0 image-to-video at 1080p, is the fallback after two
-# failed attempts. These are MODEL keys; which vendor runs them (Higgsfield or fal) is the config row video_vendors (app/media/providers.py).
+# Seedance 1.5 Pro (the old model for tiers A and B2) was removed from fal on 11 Nov 2026. Since 10 Dec 2026 tier A (no speech) uses Happy Wan and tiers B2 and C use
+# MAGI-2 (sound off for a shot that is lip-synced afterwards, on for one with no speech), both on Higgsfield; they replaced Kling 4.0 and Kling V3 Pro. Method "S",
+# Seedance 2.0 image-to-video at 1080p, is the fallback after two failed attempts. These are MODEL keys; which vendor runs them is the config row video_vendors
+# (app/media/providers.py). When Higgsfield cannot run a clip, fal renders it as Kling V3 Pro (the failover model, key kling_v3_pro).
 MODEL_KEY_BY_TIER = {
-    "A": "kling_v4",
+    "A": "happy_wan",
     "B1": "kling_avatar_v2_pro",
-    "B2": "kling_v3_pro",
-    "C": "kling_v3_pro",
+    "B2": "magi_2",
+    "C": "magi_2",
     "S": "seedance_2_0_i2v",
 }
 BRAND_MODEL_KEY = "seedance_2_0_ref"   # brand placement shots: Seedance 2.0 reference-to-video with the real product pictures
 FALLBACK_MODEL_KEY_BY_TIER = {  # guide 11.5, used when the main model has failed twice
     "A": "seedance_2_0_i2v",
-    "B1": "kling_v3_pro",       # the B2 method: silent clip, then lip-sync
+    "B1": "magi_2",           # the B2 method: silent clip, then lip-sync
     "B2": "seedance_2_0_i2v",
     "C": "seedance_2_0_i2v",
 }

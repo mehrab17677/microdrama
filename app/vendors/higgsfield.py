@@ -1,6 +1,6 @@
-"""Video on Higgsfield (Kling 4.0, Kling 3.0 Pro, Seedance 2.0). REST client: submit, poll, estimate.
+"""Video on Higgsfield (Happy Wan, MAGI-2, Seedance 2.0). REST client: submit, poll, estimate.
 
-Docs: https://docs.higgsfield.ai  (checked 23 Nov 2026, see docs/VENDOR_NOTES.md). Submit with POST https://api.higgsfield.ai/{model_id}, then poll the
+Docs: https://docs.higgsfield.ai and open.higgsfield.ai/models/... (Happy Wan and MAGI-2 checked 10 Dec 2026, see docs/VENDOR_NOTES.md). Submit with POST https://api.higgsfield.ai/{model_id}, then poll the
 returned status_url until it is `completed`, `failed`, `nsfw` or `canceled`. The finished request has `video.url` (the same shape as fal).
 Credentials: HIGGSFIELD_API_KEY = "KEY_ID:KEY_SECRET", sent as `Authorization: Key KEY_ID:KEY_SECRET`. Every input must be a public https URL (data URIs and asset:// are rejected).
 """
@@ -18,19 +18,19 @@ from app.vendors.errors import classify_status
 
 BASE = "https://api.higgsfield.ai"
 
-KLING_V4 = "kling-video/v4.0/image-to-video"                 # tier A: first frame, 3 to 30 s, 720p or 1080p; no aspect_ratio field (the frame decides)
-KLING_V3_PRO = "kling-video/v3.0/pro/image-to-video"         # tiers B2 and C: 1080p, 3 to 15 s, sound on or off
-KLING_V3_STD = "kling-video/v3.0/std/image-to-video"         # the 720p draft of the above (the pilot before approval)
+HAPPY_WAN = "alibaba/happy-wan/image-to-video"              # tier A: start frame, 2 to 45 s, 480p/720p/1080p, aspect_ratio, generate_audio (no seed field)
+MAGI_2 = "sand/magi-2/image-to-video"                       # tiers B2 and C: start frame, 4 to 30 s, 1080p ONLY, aspect_ratio (default 16:9!), generate_audio, seed; one generation at a time per account
 SEEDANCE2_I2V = "bytedance/seedance-2.0/image-to-video"      # the fallback "S": 480p to 4k, 4 to 15 s
 SEEDANCE2_REF = "bytedance/seedance-2.0/reference-to-video"  # brand shots: up to 9 reference images
 
 ENDPOINT_BY_MODEL_KEY = {
-    "kling_v4": KLING_V4,
-    "kling_v3_pro": KLING_V3_PRO,
+    "happy_wan": HAPPY_WAN,
+    "magi_2": MAGI_2,
     "seedance_2_0_i2v": SEEDANCE2_I2V,
     "seedance_2_0_ref": SEEDANCE2_REF,
 }
-DRAFT_ENDPOINT_BY_MODEL_KEY = {"kling_v3_pro": KLING_V3_STD}   # a model with no cheaper tier renders the draft with a lower resolution setting instead
+# A model with no cheaper tier renders a pilot clip at full quality (and is never rendered again after the approval): MAGI-2 has no 720p option, a brand shot is never a draft.
+NO_DRAFT_MODEL_KEYS = {"magi_2", "seedance_2_0_ref"}
 
 
 class OutOfCredit(PermanentError):
@@ -39,6 +39,10 @@ class OutOfCredit(PermanentError):
 
 class Unavailable(TransientError):
     """Higgsfield is down, rate limited or its queue is full."""
+
+
+class ModelUnavailable(PermanentError):
+    """This account cannot use the model (Higgsfield answers `model_unavailable`). Retrying cannot help; the clip handler fails over to fal."""
 
 
 def _headers(extra: dict | None = None) -> dict:
@@ -61,6 +65,8 @@ def _raise_for(resp: httpx.Response) -> None:
     if resp.status_code < 400:
         return
     detail = _detail(resp)
+    if "model_unavailable" in detail:
+        raise ModelUnavailable(f"Higgsfield: {detail} (this account has no access to the model yet)")
     if resp.status_code in (401, 402) or "not_enough_credits" in detail or "insufficient" in detail.lower():
         raise OutOfCredit(f"Higgsfield: {detail or resp.status_code} (add credit in the Higgsfield console)")
     if resp.status_code == 429 or resp.status_code >= 500:
@@ -84,13 +90,7 @@ def estimate_cost(model_key: str, *, duration: float = 0, audio: bool = False, q
 
     video = {**CONFIG_DEFAULTS["price_book"][0]["video"], **get_config("price_book")["video"]}
     draft = quality == "draft"
-    if model_key == "kling_v4":
-        p = video["hf_kling_v4"]
-        return round(duration * p["per_s"][p["draft_resolution"] if draft else p["resolution"]], 6)
-    if model_key == "kling_v3_pro":
-        p = video["hf_kling_v3_std" if draft else "hf_kling_v3_pro"]
-        return round(duration * (p["per_s_audio"] if audio else p["per_s_silent"]), 6)
-    if model_key in ("seedance_2_0_i2v", "seedance_2_0_ref"):
+    if model_key in ("happy_wan", "magi_2", "seedance_2_0_i2v", "seedance_2_0_ref"):   # one price per output second by resolution; sound is included in the price
         p = video["hf_" + model_key]
         return round(duration * p["per_s"][p["draft_resolution"] if draft else p["resolution"]], 6)
     raise PermanentError(f"no Higgsfield price for video model key {model_key!r}")

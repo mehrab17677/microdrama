@@ -19,7 +19,7 @@ from app.vendors import images
 
 SPEAKING_TYPES = ("speaking_closeup", "speaking_wider", "hero")
 SHOT_TYPES = ("non_speaking", "speaking_closeup", "speaking_wider", "hero", "static_insert")
-LIKELY_MODEL_KEYS = ["kling_v4", "kling_v3_pro"]   # tier A (Kling 4.0) and tiers B2 and C (Kling V3 Pro), the most common ones, decide which setups to leave out
+LIKELY_MODEL_KEYS = ["happy_wan", "magi_2"]   # tier A (Happy Wan) and tiers B2 and C (MAGI-2), the most common ones, decide which setups to leave out
 SETUP_LIMIT = 30
 
 SHOT_INSTRUCTIONS = """You are the Lead Director of a vertical micro-drama (9:16, 75 to 90 seconds per episode).

@@ -5,7 +5,7 @@
 Steps (estimated cost): openai_text (~$0), embeddings (~$0), image (2 images), seedance (4 s silent
 1080p, ~$0.23), avatar (3 s audio, ~$0.35), lipsync (4 s clip, ~$0.07), latentsync (4 s clip, $0.20),
 brandshot (4 s 720p Seedance 2.0 with a real product photo, ~$1.20; needs SMOKE_PRODUCT_PHOTO), higgsfield_estimates (free), higgsfield_clips
-(four real Higgsfield clips, ~$1.75), speech/music (ElevenLabs, paid plan).
+(four real Higgsfield clips: Happy Wan 1080p and 720p, MAGI-2 1080p, Seedance 720p, ~$1.91), speech/music (ElevenLabs, paid plan).
 It records resolution, frame rate and the path that worked, for docs/VENDOR_NOTES.md.
 """
 from __future__ import annotations
@@ -233,29 +233,36 @@ def step_higgsfield_estimates(out: Path) -> None:
     """Free: Higgsfield's own estimate for every request shape the app sends (nothing is generated). Compare with price_book.video.hf_*."""
     frame = higgsfield.upload(_first_frame(out).read_bytes(), "image/png")
     rows = {}
-    for tier, lines, quality in (("A", 0, "final"), ("A", 0, "draft"), ("B2", 1, "final"), ("B2", 1, "draft"), ("C", 0, "final"), ("S", 1, "final"), ("S", 1, "draft")):
+    for tier, lines, quality in (("A", 0, "final"), ("A", 0, "draft"), ("B2", 1, "final"), ("B2", 1, "draft"), ("C", 0, "final"), ("S", 1, "final"), ("S", 1, "draft")):   # MAGI-2 has no draft: its "draft" row is the same request
         req = media_requests.video_request(tier, _hf_shot(lines, 5), "She turns her head slowly.", True, vendor="higgsfield", quality=quality)
         args = {("image_url" if k == "image_key" else k): (frame if k == "image_key" else v) for k, v in req["arguments"].items()}
-        rows[f"{tier}/{quality}/lines={lines}"] = {"endpoint": req["endpoint"], "estimate": higgsfield.estimate(req["endpoint"], args)}
+        try:
+            rows[f"{tier}/{quality}/lines={lines}"] = {"endpoint": req["endpoint"], "estimate": higgsfield.estimate(req["endpoint"], args)}
+        except higgsfield.ModelUnavailable as exc:   # MAGI-2 before the account has access
+            rows[f"{tier}/{quality}/lines={lines}"] = {"endpoint": req["endpoint"], "not_available": str(exc)[:200]}
     RESULTS["higgsfield_estimates"] = rows
 
 
 def step_higgsfield_clips(out: Path) -> None:
-    """Four real clips through the same request builders the app uses (about $1.75 in all): Kling 4.0 tier A 1080p 3 s, Kling 3.0 Pro 1080p 3 s silent,
-    Kling 3.0 Standard 720p 3 s (the draft), Seedance 2.0 720p 4 s. Records size, frame rate and audio. Stop and ask if a clip is under 1080 px wide at full quality
-    or not 9:16 (guide section 14); the drafts are expected to be 720 wide."""
+    """Four real clips through the same request builders the app uses (about $1.91 in all: 0.60 + 0.30 + 0.32 + 0.69): Happy Wan tier A 1080p 3 s and 720p 3 s (the draft),
+    MAGI-2 tiers B2/C 1080p 4 s (its shortest length), Seedance 2.0 720p 4 s (the fallback). Records size, frame rate and audio. Stop and ask if a clip is under 1080 px wide at full quality
+    or not 9:16 (guide section 14); the drafts are expected to be 720 wide. MAGI-2 answers `model_unavailable` when the account has no access: the step then records that and goes on."""
+    from app.media import costs
+
     frame = higgsfield.upload(_first_frame(out).read_bytes(), "image/png")
-    plan = [("kling4_1080p", "A", 0, 3, "final"), ("kling3pro_1080p", "B2", 1, 3, "final"), ("kling3std_720p_draft", "B2", 1, 3, "draft"), ("seedance_720p_draft", "S", 1, 4, "draft")]
+    plan = [("happy_wan_1080p", "A", 0, 3, "final"), ("happy_wan_720p_draft", "A", 0, 3, "draft"), ("magi2_1080p", "B2", 1, 4, "final"), ("seedance_720p_draft", "S", 1, 4, "draft")]
     for name, tier, lines, seconds, quality in plan:
         req = media_requests.video_request(tier, _hf_shot(lines, seconds), "She turns her head slowly and looks at the camera.", True, vendor="higgsfield", quality=quality)
         args = {("image_url" if k == "image_key" else k): (frame if k == "image_key" else v) for k, v in req["arguments"].items()}
-        rid = higgsfield.submit(req["endpoint"], args)
+        try:
+            rid = higgsfield.submit(req["endpoint"], args)
+        except higgsfield.ModelUnavailable as exc:
+            RESULTS.setdefault("higgsfield_clips", {})[name] = {"endpoint": req["endpoint"], "not_available": str(exc)[:200]}
+            continue
         payload = wait_for_higgsfield(rid)
         path = falmedia.download(falmedia.video_url(payload), out / f"hf_{name}.mp4")
-        from app.media import costs
-
         RESULTS.setdefault("higgsfield_clips", {})[name] = {"request_id": rid, "endpoint": req["endpoint"], "probe": probe(path),
-                                                            "estimated_cost": costs.clip_price(req["model_key"], duration=seconds, audio=(lines == 0), quality=quality, vendor="higgsfield")}
+                                                            "estimated_cost": costs.clip_price(req["model_key"], duration=seconds, audio=(lines == 0), quality=req["quality"], vendor="higgsfield")}
 
 
 def step_latentsync(out: Path) -> None:

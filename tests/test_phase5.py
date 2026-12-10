@@ -716,7 +716,7 @@ def test_durations_follow_the_guide():
     t = {"pad_head": 0.25, "pad_tail": 0.35, "line_gap": 0.30}
     assert d.planned_seconds([2, 2, 2], None, t) == pytest.approx(7.2) and d.planned_seconds([], 12, t) == 10 and d.planned_seconds([], 0.5, t) == 2
     assert d.render_seconds("B2", d.planned_seconds([1.2], None, t)) == 4       # a 1.2 s line renders at the 4 s minimum, then is trimmed
-    assert d.render_seconds("C", 1.5) == 3 and d.render_seconds("A", 9.2) == 10 and d.render_seconds("B1", 7.2) == 8
+    assert d.render_seconds("C", 1.5) == 4 and d.render_seconds("A", 9.2) == 10 and d.render_seconds("B1", 7.2) == 8
     short = [{"idx": i, "tier": "A", "line_durations": [], "est_seconds": 5.0} for i in range(12)]    # 60 s: too short
     fitted = d.fit_episode(short, t)
     assert fitted["in_range"] and 75 <= fitted["runtime"] <= 90 and all(2 <= p <= 10 for p in fitted["planned"].values())

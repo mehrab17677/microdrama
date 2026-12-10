@@ -1,6 +1,6 @@
 """Which vendor renders which video model, and at which quality (config rows video_vendors, video_failover, pilot_quality, pilot_draft_resolution).
 
-The model keys (kling_v4, kling_v3_pro, seedance_2_0_i2v, seedance_2_0_ref) name the MODEL, whatever host runs it, so learned rules and camera
+The model keys (happy_wan, magi_2, seedance_2_0_i2v, seedance_2_0_ref) name the MODEL, whatever host runs it, so learned rules and camera
 counters carry over when a model moves between Higgsfield and fal. The vendor is a separate setting.
 """
 from __future__ import annotations
@@ -8,6 +8,8 @@ from __future__ import annotations
 from app.config import get_config
 
 FAL, HIGGSFIELD = "fal", "higgsfield"
+NO_DRAFT_MODEL_KEYS = {"magi_2", "seedance_2_0_ref"}   # no cheaper tier: also in app/vendors/higgsfield.py
+SUCCEEDS = {"happy_wan": "kling_v4", "magi_2": "kling_v3_pro"}   # the model each one replaced on 10 Dec 2026 (see video_vendor)
 
 
 def setting(key: str):
@@ -22,7 +24,11 @@ def setting(key: str):
 
 def video_vendor(model_key: str) -> str:
     """'higgsfield' or 'fal' for a video model key. Models not listed (the avatar and both lip-sync engines) are fal only."""
-    vendor = (setting("video_vendors") or {}).get(model_key, FAL)
+    row = setting("video_vendors") or {}
+    vendor = row.get(model_key)
+    if vendor is None and model_key in SUCCEEDS:   # a row saved before Happy Wan and MAGI-2: the operator's choice for the Kling model they replaced still applies
+        vendor = row.get(SUCCEEDS[model_key])
+    vendor = vendor or FAL
     if vendor == HIGGSFIELD:
         from app.vendors import higgsfield
 
@@ -43,10 +49,13 @@ def draft_resolution() -> str:
     return str(setting("pilot_draft_resolution"))
 
 
-def clip_quality(batch: str, spec: dict | None) -> str:
+def clip_quality(batch: str, spec: dict | None, model_key: str | None = None) -> str:
     """'draft' for a pilot clip while pilot_quality is draft, else 'final'. A brand placement shot is always final: the pilot approval is where the
-    client checks the real product, so the picture must be at full quality. A shot marked quality=final (re-rendered after approval) is final."""
+    client checks the real product, so the picture must be at full quality. A shot marked quality=final (re-rendered after approval) is final.
+    A model with no cheaper tier (MAGI-2: 1080p only) is always final, so the pilot is not rendered a second time at the same quality."""
     spec = spec or {}
     if batch != "pilot" or pilot_quality() != "draft" or spec.get("brand") or spec.get("quality") == "final":
+        return "final"
+    if model_key is not None and model_key in NO_DRAFT_MODEL_KEYS:
         return "final"
     return "draft"

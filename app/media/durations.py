@@ -24,12 +24,10 @@ def planned_seconds(line_durations: list[float], est_seconds: float | None, timi
 
 
 def render_seconds(tier: str, planned: float) -> int:
-    """Seconds requested from the model. Minimum clip lengths apply (Seedance 4, Kling V3 3); the
+    """Seconds requested from the model. Minimum clip lengths apply (MAGI-2 and Seedance 4, Happy Wan 2); the
     clip is trimmed back to `planned` in the compile step. B1 follows the audio length."""
-    if tier in ("A", "B2", "S"):      # Seedance 2.0 needs at least 4 s; the same floor is kept for Kling so a clip is never shorter than the shot
+    if tier in ("A", "B2", "C", "S"):  # MAGI-2 (B2, C) and Seedance 2.0 (S) need at least 4 s; the same floor is kept for tier A so a clip is never shorter than the shot
         return int(clamp(math.ceil(planned), 4, 10))
-    if tier == "C":
-        return int(clamp(math.ceil(planned), 3, 10))
     return int(math.ceil(planned))  # B1 and INSERT
 
 

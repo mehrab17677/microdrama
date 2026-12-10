@@ -287,6 +287,12 @@ def shot_request_items(sid, batch, rnd) -> list[WorkItem]:
 _batch_shots = common.batch_shots
 
 
+def _shot_quality(batch, s) -> str:
+    """'draft' or 'final' for a shot's clip: the pilot is drafted only where the shot's model has a cheaper tier."""
+    mt = method_tier(s["tier"], s["fallback_used"], s.get("line_count", 0))
+    return providers.clip_quality(batch, s["spec"], MODEL_KEY_BY_TIER.get(mt))
+
+
 def planned_video_cost(sid, batch) -> float:
     """The batch budget: every clip and lip-sync step, one attempt each (guide 7.5)."""
     total = 0.0
@@ -296,7 +302,7 @@ def planned_video_cost(sid, batch) -> float:
     ):
         if s["planned_duration"] is None:
             continue
-        total += costs.shot_clip_cost(s["tier"], float(s["planned_duration"]), s["render_duration"], s["line_count"], s["fallback_used"], is_brand(s["spec"]), providers.clip_quality(batch, s["spec"]))
+        total += costs.shot_clip_cost(s["tier"], float(s["planned_duration"]), s["render_duration"], s["line_count"], s["fallback_used"], is_brand(s["spec"]), _shot_quality(batch, s))
         total += costs.shot_lipsync_cost(s["tier"], s["line_count"], s["render_duration"], s["fallback_used"])
     return round(total, 6)
 
@@ -315,8 +321,8 @@ def clip_items(sid, batch, rnd) -> list[WorkItem]:
             items.append(_brand_clip_item(sid, s, prompt, audio_key))
             continue
         mt = method_tier(s["tier"], s["fallback_used"], s["line_count"])
-        quality = providers.clip_quality(batch, s["spec"])
         model = MODEL_KEY_BY_TIER[mt]
+        quality = providers.clip_quality(batch, s["spec"], model)
         vendor = providers.video_vendor(model)
         shot = {"id": str(s["id"]), "keyframe_r2_key": s["keyframe_r2_key"], "render_duration": s["render_duration"], "attempts": s["attempts"], "line_count": s["line_count"]}
         req = media_requests.video_request(mt, shot, prompt["prompt"], prompt["camera_fixed"], audio_key, vendor=vendor, quality=quality)

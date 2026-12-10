@@ -19,10 +19,10 @@ def stable_seed(shot_id, attempt) -> int:
 
 
 def _fal_clip(model_key: str, shot: dict, prompt: str, quality: str) -> dict:
-    """The fal request for a clip. Kling 4.0 is not used on fal: tier A there is Kling V3 Pro (the failover model)."""
-    if model_key in ("kling_v4", "kling_v3_pro"):    # fal Kling V3 Pro image-to-video: start_image_url, duration "3" to "15"; native audio only for a shot with no speech
+    """The fal request for a clip. Happy Wan and MAGI-2 are not used on fal: tiers A, B2 and C there are Kling V3 Pro (the failover model)."""
+    if model_key in ("happy_wan", "magi_2", "kling_v3_pro"):    # fal Kling V3 Pro image-to-video: start_image_url, prompt (2,500 characters at most), duration "3" to "15"; native audio only for a shot with no speech
         return {"endpoint": falmedia.KLING_V3, "model_key": "kling_v3_pro", "arguments": {
-            "prompt": prompt, "start_image_key": shot["keyframe_r2_key"], "duration": str(shot["render_duration"]),
+            "prompt": prompt[:2500], "start_image_key": shot["keyframe_r2_key"], "duration": str(shot["render_duration"]),
             "generate_audio": shot["line_count"] == 0}}
     return {"endpoint": falmedia.SEEDANCE2_I2V, "model_key": "seedance_2_0_i2v", "arguments": {   # Seedance 2.0 image-to-video (fal): image_url, resolution, duration "4" to "15", aspect_ratio, generate_audio, seed
         "prompt": prompt, "image_key": shot["keyframe_r2_key"], "resolution": providers.draft_resolution() if quality == "draft" else "1080p",
@@ -30,15 +30,17 @@ def _fal_clip(model_key: str, shot: dict, prompt: str, quality: str) -> dict:
 
 
 def _hf_clip(model_key: str, shot: dict, prompt: str, quality: str) -> dict:
-    """The Higgsfield request for a clip (field names from docs.higgsfield.ai, 23 Nov 2026)."""
+    """The Higgsfield request for a clip (field names from the Higgsfield model pages: Seedance 23 Nov 2026, Happy Wan and MAGI-2 10 Dec 2026)."""
     draft = quality == "draft"
     seconds = int(shot["render_duration"])
-    if model_key == "kling_v4":      # first frame, prompt, duration 3 to 30, resolution 720p or 1080p. No aspect_ratio and no sound switch: the frame decides the shape
-        return {"endpoint": higgsfield.KLING_V4, "model_key": model_key, "arguments": {
-            "prompt": prompt, "image_key": shot["keyframe_r2_key"], "duration": seconds, "resolution": "720p" if draft else "1080p"}}
-    if model_key == "kling_v3_pro":  # image_url, prompt (2,500 characters at most), duration 3 to 15, sound on or off; the Standard endpoint is the 720p draft
-        return {"endpoint": higgsfield.DRAFT_ENDPOINT_BY_MODEL_KEY["kling_v3_pro"] if draft else higgsfield.KLING_V3_PRO, "model_key": model_key, "arguments": {
-            "prompt": prompt[:2500], "image_key": shot["keyframe_r2_key"], "duration": seconds, "sound": "on" if shot["line_count"] == 0 else "off"}}
+    if model_key == "happy_wan":     # image_url (start frame), prompt, duration 2 to 45, resolution 480p/720p/1080p, aspect_ratio, generate_audio; no seed field. 720p is the draft
+        return {"endpoint": higgsfield.HAPPY_WAN, "model_key": model_key, "arguments": {
+            "prompt": prompt, "image_key": shot["keyframe_r2_key"], "duration": seconds, "resolution": providers.draft_resolution() if draft else "1080p",
+            "aspect_ratio": "9:16", "generate_audio": shot["line_count"] == 0}}
+    if model_key == "magi_2":        # image_url, prompt (15,000 characters), duration 4 to 30, resolution 1080p only, aspect_ratio (the default is 16:9!), seed, generate_audio. No draft tier
+        return {"endpoint": higgsfield.MAGI_2, "model_key": model_key, "quality": "final", "arguments": {
+            "prompt": prompt[:15000], "image_key": shot["keyframe_r2_key"], "duration": seconds, "resolution": "1080p", "aspect_ratio": "9:16",
+            "generate_audio": shot["line_count"] == 0, "seed": stable_seed(shot["id"], shot["attempts"])}}
     return {"endpoint": higgsfield.SEEDANCE2_I2V, "model_key": "seedance_2_0_i2v", "arguments": {   # image_url, prompt, duration 4 to 15, resolution, generate_audio; there is no seed field
         "prompt": prompt, "image_key": shot["keyframe_r2_key"], "duration": seconds, "resolution": providers.draft_resolution() if draft else "1080p",
         "generate_audio": shot["line_count"] == 0}}
@@ -58,7 +60,7 @@ def video_request(tier: str, shot: dict, prompt: str, camera_fixed: bool, shot_a
     fal_req = _fal_clip(model_key, shot, prompt, quality)
     if vendor == "higgsfield":
         req = _hf_clip(model_key, shot, prompt, quality)
-        return {**req, "vendor": "higgsfield", "quality": quality, "failover": {k: fal_req[k] for k in ("endpoint", "arguments", "model_key")}}
+        return {**req, "vendor": "higgsfield", "quality": req.get("quality", quality), "failover": {k: fal_req[k] for k in ("endpoint", "arguments", "model_key")}}
     return {**fal_req, "vendor": "fal", "quality": quality, "failover": None}
 
 

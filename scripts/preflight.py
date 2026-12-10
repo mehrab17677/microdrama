@@ -281,12 +281,15 @@ def check_higgsfield() -> Result:
         return SKIP, "not used: every video model runs on fal (config video_vendors)"
     if not os.environ.get("HIGGSFIELD_API_KEY"):
         return FAIL, "HIGGSFIELD_API_KEY is not set (KEY_ID:KEY_SECRET from console.higgsfield.ai; any placeholder when a proxy injects the key)"
-    resp = httpx.post(f"{higgsfield.BASE}/estimate/{higgsfield.KLING_V3_PRO}", json={"image_url": "https://example.com/preflight.png", "prompt": "preflight"},
-                      headers=higgsfield._headers(), timeout=30)
+    body = {"image_url": "https://example.com/preflight.png", "prompt": "preflight"}
+    resp = httpx.post(f"{higgsfield.BASE}/estimate/{higgsfield.HAPPY_WAN}", json=body, headers=higgsfield._headers(), timeout=30)
     if resp.status_code in (401, 403):
         return FAIL, f"Higgsfield rejected the key (HTTP {resp.status_code})"
     if resp.status_code >= 400:
         return FAIL, f"Higgsfield estimate call failed (HTTP {resp.status_code}): {resp.text[:150]}"
+    magi = httpx.post(f"{higgsfield.BASE}/estimate/{higgsfield.MAGI_2}", json=body, headers=higgsfield._headers(), timeout=30)
+    if "model_unavailable" in magi.text:   # not a failure: tiers B2 and C then render on fal as Kling V3 Pro (video_failover)
+        return OK, "key accepted (free estimate call); MAGI-2 is NOT available to this account yet, so tiers B2 and C will fail over to fal (Kling V3 Pro, dearer)"
     return OK, "key accepted (free estimate call); the balance is checked by the smoke test"
 
 

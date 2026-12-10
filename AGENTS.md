@@ -24,7 +24,7 @@ Built for the Toffee team. Owner/operator: one person plus a small team (max 5 a
 | Vendor | Used for |
 |---|---|
 | Anthropic | Every language-model role (story, scripts, shot lists, prompts, vision QA, copy) through LangChain `init_chat_model` |
-| Higgsfield | Video: Kling 4.0 (tier A), Kling 3.0 Pro (tiers B2, C), Seedance 2.0 (fallback and brand shots) |
+| Higgsfield | Video: Happy Wan (tier A), MAGI-2 (tiers B2, C), Seedance 2.0 (fallback and brand shots) |
 | fal | Images (GPT Image 2.5 Flare, Nano Banana Pro), embeddings (text-embedding-3-small route), Kling Avatar v2 Pro (tier B1), Kling LipSync, LatentSync, video failover |
 | ElevenLabs | Voice design, speech (`eleven_v3`), music, ambience/sound effects, speech-to-text |
 | OpenAI | Optional only (if `image_provider`, `embedding_provider` or an LLM role is set to openai) |
@@ -231,9 +231,9 @@ Shot type -> tier (`app/media/routing.py`): non_speaking=A, speaking_closeup=B1,
 
 | Tier | Model key | Default vendor / endpoint | Notes |
 |---|---|---|---|
-| A | `kling_v4` | Higgsfield `kling-video/v4.0/image-to-video` | no sound switch; 3 to 30 s |
+| A | `happy_wan` | Higgsfield `alibaba/happy-wan/image-to-video` | 2 to 45 s, 480p/720p/1080p, `generate_audio` off when the shot speaks; no seed field |
 | B1 | `kling_avatar_v2_pro` | fal `fal-ai/kling-video/ai-avatar/v2/pro` | audio-driven talking head; never a draft |
-| B2, C | `kling_v3_pro` | Higgsfield `kling-video/v3.0/pro/image-to-video` | `sound` off when the shot speaks (lip-synced afterwards), on when silent |
+| B2, C | `magi_2` | Higgsfield `sand/magi-2/image-to-video` | 4 to 30 s, **1080p only** (no draft tier), `aspect_ratio` must be sent (default 16:9), `generate_audio` off when the shot speaks (lip-synced afterwards); **one generation at a time per account** (`model_concurrency`) |
 | S (fallback after two failed attempts of A, B2, C) | `seedance_2_0_i2v` | Higgsfield `bytedance/seedance-2.0/image-to-video` | B1's fallback is the B2 method |
 | Brand shots (A or B2 slots) | `seedance_2_0_ref` | Higgsfield `bytedance/seedance-2.0/reference-to-video` | keyframe + real product photos + logo; always final quality |
 | INSERT | none | local ffmpeg from the set plate | |
@@ -241,8 +241,9 @@ Shot type -> tier (`app/media/routing.py`): non_speaking=A, speaking_closeup=B1,
 - Lip-sync (fal): Kling LipSync first; LatentSync (`lipsync_fallback`) for the redo after a failed check or after Kling refuses.
 - **Model keys name the model, not the host**, so learned rules and camera counters carry over between vendors. The vendor is the config row `video_vendors`.
 - **Failover** (`video_failover`): if Higgsfield returns no credit (HTTP 403 `not_enough_credits`), rejects the key or is unavailable at submit, the clip is
-  rendered on fal (Kling 4.0 becomes Kling V3 Pro there); the job row's `vendor`, `endpoint` and `request.failed_over` are updated.
-- **Draft pilot** (`pilot_quality = draft`): pilot clips render at 720p (Kling 4.0 720p, Kling 3.0 Standard, Seedance at `pilot_draft_resolution`); raw files end
+  or answers `model_unavailable` (the account has no access to the model), the clip is rendered on fal (Happy Wan and MAGI-2 both become Kling V3 Pro there, key `kling_v3_pro`);
+  the job row's `vendor`, `endpoint` and `request.failed_over` are updated.
+- **Draft pilot** (`pilot_quality = draft`): pilot clips render at 720p (Happy Wan and Seedance at `pilot_draft_resolution`; MAGI-2 has 1080p only, so its pilot clips are final and are not rendered again); raw files end
   `_draft.mp4`; Gate 4 shows a draft note and a full-quality projection; Gate 4 continue renders them again at full quality.
 - Higgsfield needs public https inputs (presigned R2 URLs); it ignores unknown fields silently, so match its documented field names exactly.
 - Compile strips every clip's own audio track; the soundtrack is the ElevenLabs speech (+ ambience, music) for speaking shots and the clip's own sound for silent ones.
@@ -326,7 +327,7 @@ llm_roles, llm_max_tokens, price_book, vendor_concurrency, video_vendors, video_
 lipsync_fallback, timing, qa_thresholds, originality_cosine_max, image_quality, master_image_quality, image_provider, embedding_provider, image_models,
 nano_banana_resolution, image_prices, image_size_mode, seedance_fps, ambience_db, fal_timeout_minutes, gate_reminder_hours, story_min_words, chunk_words,
 ingest_group_words, max_upload_mb, pilot_rework_rounds, raw_retention_days, shot_count_range, episode_count_range, dryrun_episode_count, music_model,
-sfx_model, stt_model, voice_design_model, tts_model, runtime_bounds, speech_elements (off by default), speech_dialects.
+sfx_model, stt_model, voice_design_model, tts_model, runtime_bounds, speech_elements (off by default), speech_dialects, model_concurrency.
 
 Adding a key: add it to `CONFIG_DEFAULTS` with a description, read it with a fallback to the default if older databases may lack it, run
 `python -m scripts.seed_config` on existing databases, and mention it in the relevant doc.
@@ -419,13 +420,13 @@ docs (and Higgsfield's free `POST /estimate/{model}`); add a smoke step in `scri
 - Not built: scripted sound effects (`sfx_effect` is a stub), label compositing onto generated products, a real lip-sync scorer (`NullScorer`), email alerts,
   per-IP rate limits and CSRF tokens, batch-API mode (planned Phase 13), test-voice cleanup on ElevenLabs.
 - Gate 4/5 sound and caption feedback only recompiles.
-- Unverified with real clips: Kling 4.0 / Kling 3.0 Pro output size and frame rate via Higgsfield, whether Kling 4.0 image-to-video always carries audio,
-  Kling 3.0 Standard fields, Higgsfield's reading of `@Image1` tags in brand prompts, moderation of real logos and faces, Nano Banana Pro 2K portrait size,
+- Unverified with real clips: Happy Wan and MAGI-2 output size (1080x1920 for `9:16`?), frame rate and audio via Higgsfield, whether the account has MAGI-2 access
+  (**it answers `model_unavailable` on 10 Dec 2026**: until Higgsfield grants it, every B2/C clip fails over to fal as Kling V3 Pro, dearer than the budget plan; preflight says so), how long a
+  MAGI-2 clip takes (one at a time per account), MAGI-2's price (page only; Happy Wan's was confirmed by the estimate endpoint, no invoice for either), Higgsfield's reading of `@Image1` tags in brand prompts, moderation of real logos and faces, Nano Banana Pro 2K portrait size,
   fal embedding limits, Seedance 2.0 1080p price on fal.
 - Speech elements (`speech_elements.enabled`, off): the tags are checked and the mechanics tested, and an open-source model (Bark, English) performed them without reading
   the tag words aloud, but ElevenLabs `eleven_v3` has not been tried (no account yet), and nothing is verified in Bangla. Run `smoke_vendors.py --steps speech_elements` first.
-- Candidate not yet wired: MAGI-2 on Higgsfield (`sand/magi-2/...`, $0.08/s, 1080p, one generation at a time per account; API access currently returns
-  `model_unavailable`).
+- Higgsfield list prices per output second: Happy Wan 1080p 0.20 (more than the Kling 4.0 it replaced at 0.1879), 720p 0.10; MAGI-2 1080p 0.08, sound included.
 
 ---
 
