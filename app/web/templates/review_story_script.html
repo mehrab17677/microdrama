@@ -1,0 +1,194 @@
+{% extends "base.html" %}{% block title %}Beat sheet and scripts{% endblock %}
+{% block bodyattrs %} data-production="{{ s.id }}"{% endblock %}
+{% block body %}
+<h1>{{ s.title or '(untitled)' }}</h1>
+<p><a href="/productions/{{ s.id }}">← Production</a> · {{ s.category }} · {{ s.language }} · each episode {{ runtime[0]|int }} to {{ runtime[1]|int }} s</p>
+{% include "_story_tabs.html" %}
+{% if saved %}<div class="ok">Saved.</div>{% endif %}
+{% if not episodes %}<p>The beat sheet and scripts are not written yet. This page refreshes when they are ready.</p>
+{% else %}
+{% if working %}<p class="muted">Writing the episodes you sent back… this page refreshes when they are ready.</p>{% endif %}
+{% if editable %}<p class="muted">Open an episode to edit its summary or its script by hand, or to send its beat or its script back with feedback. Everything you tick is sent in one go when you press <strong>Send regeneration</strong>. Saved edits are what the rest of the build uses.</p><div id="banner"></div>{% endif %}
+
+<h2>Originality</h2>
+{% if originality %}{% set d = originality.detail %}
+<div class="{{ 'ok' if originality.passed else 'err' }}">{{ 'Passed.' if originality.passed else 'Needs attention.' }}
+{% if d.same_story %} The plot looks like an existing story: {{ d.plot_reason }}{% endif %}
+{% if d.rewritten_episodes %} Episodes rewritten once: {{ d.rewritten_episodes|join(', ') }}.{% endif %}</div>
+{% for kind, label in (('blocklist', 'Names or terms from reference material'), ('wording', 'Eight or more words in a row from a source'), ('similarity', 'Too similar to a source')) %}
+{% if d[kind] %}<h4>{{ label }}</h4><ul>{% for h in d[kind] %}<li>Episode {{ h.episode }}{% if h.scene is not none %}, scene {{ h.scene }}{% endif %}{% if h.terms %}: {{ h.terms|join(', ') }}{% endif %}{% if h.similarity %}: {{ h.similarity }}{% endif %}</li>{% endfor %}</ul>{% endif %}{% endfor %}
+{% else %}<p>The originality check has not run yet.</p>{% endif %}
+
+{% if placements %}<h2>Placement plan</h2>
+<table><tr><th>Episode</th><th>Type</th><th>How the brand appears</th></tr>{% for p in placements %}<tr><td>{{ p.episode_number }}</td><td>{{ p.kind }}</td><td>{{ p.description }}</td></tr>{% endfor %}</table>{% endif %}
+
+<h2>Wardrobe by scene</h2>
+{% if wardrobe %}<table><tr><th>Character</th><th>Outfit</th><th>Description</th><th>Worn in</th></tr>
+{% for w in wardrobe %}<tr><td>{{ w.character_code }} {{ w.name }}</td><td>{{ w.code }}</td><td>{{ w.description }}</td><td>{{ w.scenes|length }} scene(s)</td></tr>{% endfor %}</table>{% else %}<p>No wardrobe yet.</p>{% endif %}
+
+<h2>Beat sheet and scripts</h2>
+<div id="episodes">
+{% for e in episodes %}
+<details class="rowcard" data-ep="{{ e.number }}" id="ep{{ e.number }}">
+ <summary><strong>Episode {{ e.number }}</strong> ({{ e.batch }}): <span class="sm">{{ e.beat.summary }}</span>
+  {% if e.beat_edited %}<span class="chip">beat edited</span>{% endif %}{% if e.script_edited %}<span class="chip">script edited</span>{% endif %}
+  {% if e.script %}<span class="chip {{ 'tag' if not e.in_range }}">about {{ e.estimate|round|int }} s{% if not e.in_range %} · outside {{ runtime[0]|int }} to {{ runtime[1]|int }} s{% endif %}</span>{% endif %}</summary>
+ <div class="view">
+  <p><em>Hook:</em> {{ e.beat.hook }}<br><em>Cliffhanger:</em> {{ e.beat.cliffhanger }}</p>
+  <p><small>In this episode: {% for c in e.beat.character_codes %}{{ names.get(c, c) }} ({{ c }}){{ ', ' if not loop.last }}{% endfor %}</small></p>
+  {% if e.script %}<p><small><em>Opens:</em> {{ e.script.hook_action }}</small></p>
+  {% for sc in e.script.scenes %}<div class="scene"><small>Scene {{ sc.index }} · {{ set_names.get(sc.set_code, sc.set_code) }} ({{ sc.set_code }}) · {{ sc.time_of_day }}: {{ sc.action }}</small>
+  {% for l in sc.lines %}<p style="margin:.15rem 0 .15rem .8rem"><span class="who">{{ names.get(l.character_code, l.character_code) }}</span> <small class="muted">({{ l.character_code }}, {{ l.emotion }})</small>{% if l.gap and l.gap != 'none' %} <span class="chip tag">{{ l.gap }} silence before</span>{% endif %} {{ l.text|tagchips }}</p>{% endfor %}</div>{% endfor %}
+  <p><small><em>Ends:</em> {{ e.script.cliffhanger_action }}</small></p>
+  {% else %}<p>No script yet.</p>{% endif %}
+ </div>
+ {% if editable %}
+ <div class="actions"><button type="button" class="quiet" data-edit-beat="{{ e.number }}">Edit the summary</button>{% if e.script %}<button type="button" class="quiet" data-edit-script="{{ e.number }}">Edit the script</button>{% endif %}
+  <label>Send back: <select data-what><option value="">Keep as it is</option><option value="beat">Rewrite the summary (and then its script)</option>{% if e.script %}<option value="script">Rewrite only the script</option>{% endif %}</select></label></div>
+ <div hidden data-feedback><label>What should change?<textarea rows="2" data-note></textarea></label></div>
+ <div class="editor" data-editor></div>
+ {% endif %}
+</details>
+{% endfor %}
+</div>
+
+{% if editable %}
+<div class="sticky"><button type="button" class="quiet" id="send" disabled>Send regeneration (0)</button><span class="muted" id="status"></span>
+ <form method="post" action="/productions/{{ s.id }}/gate/2" style="margin-left:auto"><input type="hidden" name="section" value="script"><button name="decision" value="approve" data-needs-saved data-confirm="Approve the beat sheet and scripts? They are locked, and the look (characters, sets, voices) is built from them next.">Approve and continue</button></form></div>
+<script type="application/json" id="data">{{ data|tojson }}</script>
+<script>
+(function () {
+  var D = JSON.parse(document.getElementById("data").textContent), SID = "{{ s.id }}", GATE = "/productions/" + SID + "/gate/2";
+  var banner = document.getElementById("banner"), sendBtn = document.getElementById("send"), status = document.getElementById("status");
+  window.mdDirty = false;
+  var nameOf = function (code) { var c = D.chars.filter(function (x) { return x.code === code; })[0]; return c ? c.name + " (" + code + ")" : code; };
+  function el(tag, attrs, text) { var n = document.createElement(tag); for (var k in (attrs || {})) n.setAttribute(k, attrs[k]); if (text != null) n.textContent = text; return n; }
+  function say(text, cls) { banner.innerHTML = ""; if (!text) return; var d = el("div", { class: cls || "form-banner", role: "alert" }, text); banner.appendChild(d); d.scrollIntoView({ behavior: "smooth", block: "center" }); }
+  function post(url, body) { return fetch(url, { method: "POST", headers: { "Content-Type": "application/json", Accept: "application/json" }, credentials: "same-origin", body: JSON.stringify(body) }).then(function (r) { return r.json().then(function (d) { return { ok: r.ok, d: d }; }); }); }
+  function fail(holder, d) {
+    holder.querySelectorAll(".fe").forEach(function (n) { n.remove(); });
+    var f = (d && d.fields) || {}, general = [];
+    Object.keys(f).forEach(function (k) {
+      var a = k === "_" ? null : holder.querySelector('[data-key="' + k + '"]');
+      if (a) { a.setAttribute("aria-invalid", "true"); a.insertAdjacentElement("afterend", el("div", { class: "fe" }, f[k].join(" "))); } else general = general.concat(f[k]);
+    });
+    say(general.length ? general.join(" ") : "Some fields need your attention. Everything you entered is kept.");
+  }
+  function field(label, node) { var l = el("label"); l.appendChild(document.createTextNode(label)); l.appendChild(node); return l; }
+  function input(value, key, tag) { var n = el(tag || "input", tag ? { rows: 2 } : { type: "text" }); if (key) n.setAttribute("data-key", key); n.value = value || ""; n.addEventListener("input", function () { window.mdDirty = true; }); return n; }
+
+  // ---- beat editor
+  function editBeat(n, holder) {
+    var ep = D.episodes.filter(function (e) { return e.number === n; })[0], b = ep.beat; holder.innerHTML = "";
+    var f = el("div", { class: "rowcard" });
+    var sm = input(b.summary, "summary", "textarea"), hook = input(b.hook, "hook", "textarea"), cl = input(b.cliffhanger, "cliffhanger", "textarea");
+    f.append(field("Summary", sm), field("Hook (the first three seconds)", hook), field("Cliffhanger (the last five)", cl));
+    var cc = el("div"), sc = el("div"); cc.appendChild(el("strong", {}, "Characters in this episode "));
+    D.chars.forEach(function (c) { var l = el("label", { style: "display:inline-flex;gap:.3rem;margin-right:.8rem" }), cb = el("input", { type: "checkbox" }); cb.checked = b.character_codes.indexOf(c.code) >= 0; cb.dataset.code = c.code; cb.addEventListener("change", function () { window.mdDirty = true; renderHandoff(); }); l.append(cb, document.createTextNode(c.name)); cc.appendChild(l); });
+    sc.appendChild(el("strong", {}, "Sets used "));
+    D.sets.forEach(function (s) { var l = el("label", { style: "display:inline-flex;gap:.3rem;margin-right:.8rem" }), cb = el("input", { type: "checkbox" }); cb.checked = b.set_codes.indexOf(s.code) >= 0; cb.dataset.set = s.code; cb.addEventListener("change", function () { window.mdDirty = true; }); l.append(cb, document.createTextNode(s.name)); sc.appendChild(l); });
+    var hand = el("div"); f.append(cc, sc, el("strong", {}, "What each character knows, wants and holds at the end"), hand);
+    var notes = {}; Object.keys(b.handoff || {}).forEach(function (k) { notes[k] = b.handoff[k]; });
+    function renderHandoff() {
+      hand.querySelectorAll("textarea").forEach(function (t) { notes[t.dataset.code] = t.value; }); hand.innerHTML = "";
+      cc.querySelectorAll("input:checked").forEach(function (cb) { var t = input(notes[cb.dataset.code], "handoff." + cb.dataset.code, "textarea"); t.dataset.code = cb.dataset.code; hand.appendChild(field(nameOf(cb.dataset.code), t)); });
+    }
+    renderHandoff();
+    var save = el("button", { type: "button" }, "Save the summary"), cancel = el("button", { type: "button", class: "quiet" }, "Close");
+    cancel.onclick = function () { holder.innerHTML = ""; };
+    save.onclick = function () {
+      renderHandoff(); var handoff = {}; hand.querySelectorAll("textarea").forEach(function (t) { handoff[t.dataset.code] = t.value; });
+      var codes = [].map.call(cc.querySelectorAll("input:checked"), function (x) { return x.dataset.code; }), sets = [].map.call(sc.querySelectorAll("input:checked"), function (x) { return x.dataset.set; });
+      status.textContent = "Saving…";
+      post("/productions/" + SID + "/story/script/" + n + "/beat", { summary: sm.value, hook: hook.value, cliffhanger: cl.value, character_codes: codes, set_codes: sets, handoff: handoff })
+        .then(function (x) { status.textContent = ""; if (x.ok) { window.mdDirty = false; location.href = location.pathname + "?saved=1#ep" + n; } else fail(f, x.d); });
+    };
+    f.append(el("div", { class: "actions" }, null)); f.lastChild.append(save, cancel); holder.appendChild(f);
+  }
+
+  // ---- script editor
+  function editScript(n, holder) {
+    var ep = D.episodes.filter(function (e) { return e.number === n; })[0], s = ep.script; holder.innerHTML = "";
+    var f = el("div", { class: "rowcard" }), hook = input(s.hook_action, "hook_action", "textarea"), cl = input(s.cliffhanger_action, "cliffhanger_action", "textarea"), scenes = el("div");
+    f.append(field("What the viewer sees in the first 3 seconds", hook), scenes, field("What the viewer sees in the last 5 seconds", cl));
+    function select(options, value, key) { var sel = el("select"); if (key) sel.setAttribute("data-key", key); options.forEach(function (o) { var op = el("option", { value: o[0] }, o[1]); if (o[0] === value) op.selected = true; sel.appendChild(op); }); sel.addEventListener("change", function () { window.mdDirty = true; }); return sel; }
+    var speakers = D.chars.filter(function (c) { return c.speaks; }).map(function (c) { return [c.code, c.name + " (" + c.code + ")"]; });
+    function lineRow(box, ln, i, j) {
+      var r = el("div", { class: "line", "data-line": "" });
+      r.append(select(speakers, ln.character_code, "scenes." + i + ".lines." + j + ".character_code"), input(ln.emotion, null), input(ln.text, "scenes." + i + ".lines." + j + ".text"),
+               select([["none", "no extra silence"], ["short", "short silence"], ["medium", "medium silence"], ["long", "long silence"]], ln.gap || "none", null));
+      var rm = el("button", { type: "button", class: "quiet", title: "Remove the line" }, "✕"); rm.onclick = function () { r.remove(); window.mdDirty = true; }; r.appendChild(rm); box.appendChild(r);
+    }
+    function sceneBox(sc, i) {
+      var b = el("div", { class: "scene", "data-scene": "" }), top = el("div", { class: "actions" });
+      var setSel = select(D.sets.map(function (x) { return [x.code, x.name + " (" + x.code + ")"]; }), sc.set_code, "scenes." + i + ".set_code");
+      var tod = select(["day", "night", "dusk"].map(function (t) { return [t, t]; }), sc.time_of_day, "scenes." + i + ".time_of_day");
+      var rmScene = el("button", { type: "button", class: "quiet" }, "Remove the scene"); rmScene.onclick = function () { b.remove(); window.mdDirty = true; };
+      top.append(el("strong", {}, "Scene"), setSel, tod, rmScene); b.appendChild(top);
+      b.appendChild(field("What happens", input(sc.action, "scenes." + i + ".action", "textarea")));
+      var lines = el("div", { "data-lines": "" }); (sc.lines || []).forEach(function (ln, j) { lineRow(lines, ln, i, j); }); b.appendChild(lines);
+      var add = el("button", { type: "button", class: "quiet" }, "Add a line"); add.onclick = function () { lineRow(lines, { character_code: speakers.length ? speakers[0][0] : "", emotion: "neutral", text: "" }, i, lines.children.length); window.mdDirty = true; }; b.appendChild(add);
+      return b;
+    }
+    (s.scenes || []).forEach(function (sc, i) { scenes.appendChild(sceneBox(sc, i)); });
+    var addScene = el("button", { type: "button", class: "quiet" }, "Add a scene"); addScene.onclick = function () { scenes.appendChild(sceneBox({ set_code: D.sets.length ? D.sets[0].code : "", time_of_day: "day", action: "", lines: [] }, scenes.children.length)); window.mdDirty = true; };
+    f.appendChild(addScene);
+    var pron = el("div"); pron.appendChild(el("strong", {}, "How a voice should say names and places (term → spoken as)"));
+    (s.pronunciations || []).concat([{ term: "", spoken_as: "" }]).forEach(function (p) { var r = el("div", { class: "line", style: "grid-template-columns:1fr 1fr" }); r.append(input(p.term, null), input(p.spoken_as, null)); r.dataset.pron = ""; pron.appendChild(r); });
+    f.appendChild(pron);
+    var save = el("button", { type: "button" }, "Save the script"), cancel = el("button", { type: "button", class: "quiet" }, "Close"), bar = el("div", { class: "actions" });
+    cancel.onclick = function () { holder.innerHTML = ""; };
+    save.onclick = function () {
+      var out = { hook_action: hook.value, cliffhanger_action: cl.value, scenes: [], pronunciations: [] };
+      scenes.querySelectorAll("[data-scene]").forEach(function (b) {
+        var sels = b.querySelectorAll(":scope > .actions select"), sc = { set_code: sels[0].value, time_of_day: sels[1].value, action: b.querySelector("textarea").value, lines: [] };
+        b.querySelectorAll("[data-line]").forEach(function (r) { var c = r.children; sc.lines.push({ character_code: c[0].value, emotion: c[1].value, text: c[2].value, gap: c[3].value }); });
+        out.scenes.push(sc);
+      });
+      pron.querySelectorAll("[data-pron]").forEach(function (r) { if (r.children[0].value.trim() && r.children[1].value.trim()) out.pronunciations.push({ term: r.children[0].value, spoken_as: r.children[1].value }); });
+      status.textContent = "Saving…";
+      post("/productions/" + SID + "/story/script/" + n + "/script", out).then(function (x) {
+        status.textContent = ""; if (x.ok) { window.mdDirty = false; location.href = location.pathname + "?saved=1#ep" + n; } else fail(f, x.d);
+      });
+    };
+    bar.append(save, cancel); f.appendChild(bar); holder.appendChild(f);
+  }
+
+  document.addEventListener("click", function (ev) {
+    var b = ev.target.closest("[data-edit-beat],[data-edit-script]"); if (!b) return;
+    var card = b.closest("[data-ep]"), holder = card.querySelector("[data-editor]");
+    if (b.hasAttribute("data-edit-beat")) editBeat(parseInt(b.dataset.editBeat, 10), holder); else editScript(parseInt(b.dataset.editScript, 10), holder);
+  });
+
+  // ---- sending episodes back
+  function requested() {
+    var eps = [];
+    document.querySelectorAll("[data-ep]").forEach(function (c) {
+      var what = c.querySelector("[data-what]").value, t = c.querySelector("[data-note]").value.trim();
+      if (what && t) eps.push({ number: parseInt(c.dataset.ep, 10), what: what, feedback: t });
+    });
+    return { episodes: eps };
+  }
+  function count() { var n = requested().episodes.length; sendBtn.textContent = "Send regeneration (" + n + ")"; sendBtn.disabled = n === 0; }
+  document.addEventListener("change", function (ev) {
+    if (ev.target.matches("[data-what]")) { var c = ev.target.closest("[data-ep]"); c.querySelector("[data-feedback]").hidden = !ev.target.value; c.classList.toggle("regen", !!ev.target.value); }
+    count();
+  });
+  document.addEventListener("input", function (ev) { if (ev.target.matches("[data-note]")) count(); });
+  sendBtn.addEventListener("click", function () {
+    if (window.mdDirty) { say("You have changes that are not saved yet. Save them first, then send the regeneration."); return; }
+    var r = requested();
+    md.confirmThen("Send " + r.episodes.length + " episode(s) back to the model? Each is written again with what exists now as context and your feedback, and you will be asked to approve this section again.", function () {
+      fetch(GATE, { method: "POST", body: new URLSearchParams({ section: "script", decision: "regenerate", regen: JSON.stringify(r) }), headers: { Accept: "application/json" }, credentials: "same-origin" })
+        .then(function (resp) { if (resp.redirected) { location.href = resp.url; return; } return resp.json().then(function (d) { say(d.detail || "Something went wrong."); }); })
+        .catch(function () { say("The server could not be reached. Nothing was lost; please try again."); });
+    });
+  });
+  if (location.hash) { var open = document.querySelector(location.hash); if (open && open.tagName === "DETAILS") open.open = true; }
+  count();
+})();
+</script>
+{% endif %}
+{% if state == 'done' %}<p class="muted">Approved. This section is locked.</p>{% endif %}
+{% endif %}
+{% endblock %}

@@ -373,9 +373,9 @@ def test_the_event_stream_needs_a_signed_in_user(env):
 def test_the_dashboard_lists_every_production_and_a_waiting_strip_for_the_people_who_decide(env):
     c, other, admin = client(), client("other@x.io"), client("admin@x.io")
     sid = start(c)
-    at(sid, "gate2")
+    at(sid, "gate2_summary")
     page = c.get("/").text
-    assert "Waiting for you" in page and "Gate 2 story review" in page and f"/productions/{sid}/review/story" in page
+    assert "Waiting for you" in page and "Gate 2a series summary" in page and f"/productions/{sid}/review/story/summary" in page
     for needle in ("<th>Title</th>", "<th>Category</th>", "<th>Language</th>", "<th>Owner</th>", "<th>Stage</th>", "<th>Status</th>", "<th>Spend</th>", "Olive", "standard", "bn"):
         assert needle in page, needle
     assert "Waiting for you" not in other.get("/").text and "Waiting for you" in admin.get("/").text                    # a member who does not own it is not asked

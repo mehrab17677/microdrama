@@ -16,6 +16,7 @@ import httpx
 
 from app.config import dry_run, get_config
 from app.jobs.errors import PermanentError
+from app.text import replace_outside_tags
 from app.vendors import fixtures
 from app.vendors.errors import check_response, map_exception
 
@@ -53,10 +54,20 @@ def stable_seed(line_id: str, version: int) -> int:
 
 def apply_pronunciations(text: str, pairs: list[tuple[str, str]]) -> str:
     """Replace each term with its respelling (longest terms first). Pronunciation dictionaries are
-    not used: their support on eleven_v3 is unverified."""
-    for term, spoken_as in sorted(pairs, key=lambda p: -len(p[0])):
-        text = text.replace(term, spoken_as)
-    return text
+    not used: their support on eleven_v3 is unverified. A [speech tag] is never rewritten."""
+    ordered = sorted(pairs, key=lambda p: -len(p[0]))
+
+    def respell(part: str) -> str:
+        for term, spoken_as in ordered:
+            part = part.replace(term, spoken_as)
+        return part
+
+    return replace_outside_tags(text, respell)
+
+
+def dialect_key() -> str:
+    """Which entry of config speech_dialects describes the voice model in use: the test-only local voice, else the configured TTS model."""
+    return "local" if _local() else get_config("tts_model")
 
 
 def word_timings(alignment: dict | None) -> list[dict]:

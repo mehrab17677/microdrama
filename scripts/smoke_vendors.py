@@ -1,10 +1,11 @@
 """Real-money smoke test for the vendor clients (guide section 13, phase 3). Run by a person.
 
-    DRY_RUN=0 python scripts/smoke_vendors.py --out DIR --steps openai_text,embeddings,image,seedance --yes-spend
+    DRY_RUN=0 python scripts/smoke_vendors.py --out DIR --steps embeddings,image,nanobanana,kling,seedance --yes-spend
 
 Steps (estimated cost): openai_text (~$0), embeddings (~$0), image (2 images), seedance (4 s silent
 1080p, ~$0.23), avatar (3 s audio, ~$0.35), lipsync (4 s clip, ~$0.07), latentsync (4 s clip, $0.20),
-brandshot (4 s 720p Seedance 2.0 with a real product photo, ~$1.20; needs SMOKE_PRODUCT_PHOTO), speech/music (ElevenLabs, paid plan).
+brandshot (4 s 720p Seedance 2.0 with a real product photo, ~$1.20; needs SMOKE_PRODUCT_PHOTO), higgsfield_estimates (free), higgsfield_clips
+(four real Higgsfield clips, ~$1.75), speech/music (ElevenLabs, paid plan).
 It records resolution, frame rate and the path that worked, for docs/VENDOR_NOTES.md.
 """
 from __future__ import annotations
@@ -23,7 +24,8 @@ sys.path.insert(0, str(ROOT))
 from pydantic import BaseModel  # noqa: E402
 
 from app.config import dry_run  # noqa: E402
-from app.vendors import eleven, falmedia, images, llm  # noqa: E402
+from app.media import requests as media_requests  # noqa: E402
+from app.vendors import eleven, falmedia, higgsfield, images, llm  # noqa: E402
 
 RESULTS: dict[str, dict] = {}
 
@@ -83,15 +85,43 @@ def step_image(out: Path) -> None:
     }
 
 
+def step_nanobanana(out: Path) -> None:
+    """One Nano Banana Pro text-to-image and one edit with a reference (about $0.30): size returned, whether a real face passes the check, price."""
+    from PIL import Image
+
+    png, usage = images.generate_image("Front-facing head-and-shoulders portrait of an adult man, neutral expression, even lighting, plain background", model="nano_banana_pro")
+    (out / "nano_plain.png").write_bytes(png)
+    png2, usage2 = images.generate_image("The same man in a dark green jacket, full-body, standing, plain background", references=[png], model="nano_banana_pro")
+    (out / "nano_ref.png").write_bytes(png2)
+    RESULTS["nanobanana"] = {"plain": {"size": Image.open(out / "nano_plain.png").size, "usage": usage}, "with_reference": {"size": Image.open(out / "nano_ref.png").size, "usage": usage2},
+                             "note": "usage.size is what fal returned before scaling to 1080x1920; record it in docs/VENDOR_NOTES.md"}
+
+
+def _first_frame(out: Path) -> Path:
+    return next((p for p in (out / "image_ref.png", out / "image_plain.png", out / "nano_ref.png") if p.exists()), ROOT / "tests/fixtures/image_1080x1920.png")
+
+
+def step_kling(out: Path) -> None:
+    """Kling V3 Pro image-to-video, the main model for shots with no speech (A) and for lip-synced shots (B2, C): 4 s, silent. About $0.45.
+    Record the output size and frame rate in docs/VENDOR_NOTES.md: fal's page does not state them, and the stop condition is a clip under 1080 px wide."""
+    args = {"prompt": "She turns her head slowly and looks at the camera. The camera does not move.", "start_image_url": data_uri(_first_frame(out).read_bytes(), "image/png"),
+            "duration": "4", "generate_audio": False}
+    rid = falmedia.submit(falmedia.KLING_V3, args)
+    payload = wait_for_fal(falmedia.KLING_V3, rid)
+    path = falmedia.download(falmedia.video_url(payload), out / "kling_v3.mp4")
+    RESULTS["kling"] = {"request_id": rid, "probe": probe(path), "video_url": falmedia.video_url(payload),
+                        "estimated_cost": falmedia.estimate_cost("kling_v3_pro", duration=4, audio=False), "payload_keys": sorted(payload)}
+
+
 def step_seedance(out: Path) -> None:
-    image = next((p for p in (out / "image_ref.png", out / "image_plain.png") if p.exists()), ROOT / "tests/fixtures/image_1080x1920.png")
-    args = {"prompt": "She turns her head slowly and looks at the camera. Soft room ambience.", "image_url": data_uri(image.read_bytes(), "image/png"),
-            "resolution": "1080p", "duration": "4", "aspect_ratio": "9:16", "generate_audio": False, "camera_fixed": False}
-    rid = falmedia.submit(falmedia.SEEDANCE, args)
-    payload = wait_for_fal(falmedia.SEEDANCE, rid)
+    """Seedance 2.0 image-to-video, the fallback after two failed attempts: 4 s at 1080p (about $2.73). Seedance 1.5 Pro no longer exists on fal."""
+    args = {"prompt": "She turns her head slowly and looks at the camera. The camera does not move. Soft room ambience.", "image_url": data_uri(_first_frame(out).read_bytes(), "image/png"),
+            "resolution": "1080p", "duration": "4", "aspect_ratio": "9:16", "generate_audio": False}
+    rid = falmedia.submit(falmedia.SEEDANCE2_I2V, args)
+    payload = wait_for_fal(falmedia.SEEDANCE2_I2V, rid)
     path = falmedia.download(falmedia.video_url(payload), out / "seedance.mp4")
     RESULTS["seedance"] = {"request_id": rid, "probe": probe(path), "video_url": falmedia.video_url(payload),
-                           "estimated_cost": falmedia.estimate_cost("seedance_1_5_pro", duration=4, audio=False, fps=24), "payload_keys": sorted(payload)}
+                           "estimated_cost": falmedia.estimate_cost("seedance_2_0_i2v", duration=4), "payload_keys": sorted(payload)}
 
 
 def tone(out: Path, seconds: int) -> Path:
@@ -132,6 +162,32 @@ def step_speech(out: Path) -> None:
     RESULTS["speech"] = res
 
 
+def step_speech_elements(out: Path) -> None:
+    """Gate for config speech_elements.enabled (about $0.15 of speech plus speech-to-text): do the canonical tags come back PERFORMED rather than read aloud,
+    in English and in Bangla? Each tagged line is spoken, transcribed with scribe, and the transcript is compared with the clean words; the alignment is checked
+    for the bracket characters (word_timings assumes they are present). A native Bangla listener must also approve the audio before the switch is turned on."""
+    from app.stages import speech
+    from app.text import strip_tags, tags_in
+
+    lines = {"en": ["[sighs] I did not expect to see you here tonight.", "I— I didn't mean to... [pause] never mind.", "[whispers] Don't tell anyone [clears throat] about the letter."],
+             "bn": ["[sighs] আমি আজ রাতে তোমাকে এখানে দেখব ভাবিনি।", "আমি... [pause] মানে, আমি বলতে চাইনি।", "[whispers] কাউকে বোলো না [clears throat] চিঠিটার কথা।"]}
+    res = {}
+    for lang, texts in lines.items():
+        voices = eleven.design_voice("A calm adult woman with a warm low voice and a wide emotional range" + (", Bangladeshi accent" if lang == "bn" else ""))[0]
+        voice_id = eleven.save_voice(voices[0]["generated_voice_id"], f"smoke-speech-{lang}", "speech element test voice")
+        rows = []
+        for i, text in enumerate(texts):
+            data, usage = eleven.speech(speech.render_for_backend(text, eleven.dialect_key()), voice_id, lang, 1)
+            path = out / f"speech_elements_{lang}_{i}.mp3"
+            path.write_bytes(data["audio"])
+            transcript, _ = eleven.transcribe(data["audio"], lang)
+            alignment = data["alignment"] or {}
+            rows.append({"text": text, "clean": strip_tags(text), "transcript": transcript, "alignment_has_brackets": "[" in "".join(alignment.get("characters", [])),
+                         "duration": probe(path), "tags_read_aloud": [t for t in tags_in(text) if t.split()[0] in transcript.lower()]})
+        res[lang] = rows
+    RESULTS["speech_elements"] = res
+
+
 def step_music(out: Path) -> None:
     audio, usage = eleven.music("Tense cinematic underscore, slow pulse, instrumental, no vocals", 10_000)
     (out / "music.mp3").write_bytes(audio)
@@ -157,6 +213,51 @@ def step_brandshot(out: Path) -> None:
     RESULTS["brandshot"] = {"request_id": rid, "probe": probe(path), "estimated_cost": round(4 * 0.3024, 4), "note": "check the label and logo by eye; record whether moderation accepted the real logo"}
 
 
+def wait_for_higgsfield(request_id: str, timeout_s: int = 900) -> dict:
+    t0 = time.time()
+    while time.time() - t0 < timeout_s:
+        state, payload = higgsfield.poll_status({"vendor_request_id": request_id})
+        if state == "done":
+            return payload
+        if state == "error":
+            raise RuntimeError(f"Higgsfield error: {payload}")
+        time.sleep(5)
+    raise TimeoutError(request_id)
+
+
+def _hf_shot(lines: int, seconds: int) -> dict:
+    return {"id": "smoke", "keyframe_r2_key": "smoke", "render_duration": seconds, "attempts": 0, "line_count": lines}
+
+
+def step_higgsfield_estimates(out: Path) -> None:
+    """Free: Higgsfield's own estimate for every request shape the app sends (nothing is generated). Compare with price_book.video.hf_*."""
+    frame = higgsfield.upload(_first_frame(out).read_bytes(), "image/png")
+    rows = {}
+    for tier, lines, quality in (("A", 0, "final"), ("A", 0, "draft"), ("B2", 1, "final"), ("B2", 1, "draft"), ("C", 0, "final"), ("S", 1, "final"), ("S", 1, "draft")):
+        req = media_requests.video_request(tier, _hf_shot(lines, 5), "She turns her head slowly.", True, vendor="higgsfield", quality=quality)
+        args = {("image_url" if k == "image_key" else k): (frame if k == "image_key" else v) for k, v in req["arguments"].items()}
+        rows[f"{tier}/{quality}/lines={lines}"] = {"endpoint": req["endpoint"], "estimate": higgsfield.estimate(req["endpoint"], args)}
+    RESULTS["higgsfield_estimates"] = rows
+
+
+def step_higgsfield_clips(out: Path) -> None:
+    """Four real clips through the same request builders the app uses (about $1.75 in all): Kling 4.0 tier A 1080p 3 s, Kling 3.0 Pro 1080p 3 s silent,
+    Kling 3.0 Standard 720p 3 s (the draft), Seedance 2.0 720p 4 s. Records size, frame rate and audio. Stop and ask if a clip is under 1080 px wide at full quality
+    or not 9:16 (guide section 14); the drafts are expected to be 720 wide."""
+    frame = higgsfield.upload(_first_frame(out).read_bytes(), "image/png")
+    plan = [("kling4_1080p", "A", 0, 3, "final"), ("kling3pro_1080p", "B2", 1, 3, "final"), ("kling3std_720p_draft", "B2", 1, 3, "draft"), ("seedance_720p_draft", "S", 1, 4, "draft")]
+    for name, tier, lines, seconds, quality in plan:
+        req = media_requests.video_request(tier, _hf_shot(lines, seconds), "She turns her head slowly and looks at the camera.", True, vendor="higgsfield", quality=quality)
+        args = {("image_url" if k == "image_key" else k): (frame if k == "image_key" else v) for k, v in req["arguments"].items()}
+        rid = higgsfield.submit(req["endpoint"], args)
+        payload = wait_for_higgsfield(rid)
+        path = falmedia.download(falmedia.video_url(payload), out / f"hf_{name}.mp4")
+        from app.media import costs
+
+        RESULTS.setdefault("higgsfield_clips", {})[name] = {"request_id": rid, "endpoint": req["endpoint"], "probe": probe(path),
+                                                            "estimated_cost": costs.clip_price(req["model_key"], duration=seconds, audio=(lines == 0), quality=quality, vendor="higgsfield")}
+
+
 def step_latentsync(out: Path) -> None:
     video_url = RESULTS.get("seedance", {}).get("video_url")
     if not video_url:
@@ -168,7 +269,7 @@ def step_latentsync(out: Path) -> None:
     RESULTS["latentsync"] = {"request_id": rid, "probe": probe(path), "estimated_cost": falmedia.estimate_cost("latentsync", duration=4)}
 
 
-STEPS = {f.__name__[5:]: f for f in (step_openai_text, step_embeddings, step_image, step_seedance, step_avatar, step_lipsync, step_latentsync, step_brandshot, step_speech, step_music)}
+STEPS = {f.__name__[5:]: f for f in (step_openai_text, step_embeddings, step_image, step_nanobanana, step_kling, step_seedance, step_avatar, step_lipsync, step_latentsync, step_brandshot, step_higgsfield_estimates, step_higgsfield_clips, step_speech, step_speech_elements, step_music)}
 
 
 def main() -> int:

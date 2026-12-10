@@ -6,8 +6,9 @@ from decimal import Decimal
 
 from app import db
 
-STAGES = ["gate0", "gate1", "story", "gate2", "visual", "gate3", "build", "qa", "gate4", "gate5", "delivery", "done"]
-STAGE_LABELS = {"gate0": "Gate 0 category", "gate1": "Gate 1 intake", "story": "Story", "gate2": "Gate 2 story review", "visual": "Look", "gate3": "Gate 3 look review",
+STAGES = ["gate0", "gate1", "story", "gate2_summary", "gate2_cast", "gate2_script", "visual", "gate3", "build", "qa", "gate4", "gate5", "delivery", "done"]
+STAGE_LABELS = {"gate0": "Gate 0 category", "gate1": "Gate 1 intake", "story": "Story", "gate2_summary": "Gate 2a series summary", "gate2_cast": "Gate 2b characters, sets, wardrobe",
+                "gate2_script": "Gate 2c beat sheet and scripts", "visual": "Look", "gate3": "Gate 3 look review",
                 "build": "Build", "qa": "QA", "gate4": "Gate 4 pilot", "gate5": "Gate 5 final cut", "delivery": "Delivery", "done": "Done"}
 AVERAGE_EPISODE_SECONDS = 82.5   # the middle of the 75 to 90 s target, used until an episode has a measured runtime
 BUDGET_MARKS = (1.0, 1.25)
@@ -36,7 +37,8 @@ def tracker(s: dict) -> list[dict]:
 
 # Which job kinds belong to which working stage, so a stage can show "done of total jobs". Gates have no jobs.
 STAGE_KINDS = {
-    "story": ["ingest_source", "llm_story_check", "llm_bible", "llm_beats", "llm_placement_plan", "llm_script", "llm_continuity", "llm_wardrobe", "llm_originality"],
+    "story": ["ingest_source", "llm_story_check", "llm_bible", "llm_cast", "llm_wardrobe", "llm_regen_cast", "llm_beats", "llm_regen_beat", "llm_placement_plan", "llm_script", "llm_continuity",
+              "llm_originality", "llm_outfit_assign"],
     "visual": ["llm_trait_sheet", "llm_product_sheet", "llm_voice_profile", "voice_design", "image_master", "image_pack", "image_set_plate", "sfx_ambience"],
     "build": ["llm_shot_list", "llm_audio_tag", "tts_line", "image_keyframe", "sfx_effect", "music_episode", "llm_shot_request", "video_clip", "lipsync", "ffmpeg_insert", "ffmpeg_compile"],
     "qa": ["qa_shot", "qa_episode", "qa_brand", "llm_rule"],
@@ -81,8 +83,12 @@ def progress(s: dict, jobs: dict[str, dict] | None = None) -> dict:
         percent = min(99.0, (cur + fraction) / len(STAGES) * 100)
     failure = None
     if s["status"] == "failed":
+        from app import retry
+
         row = db.fetch_one("select kind, error from jobs where series_id = %s and status = 'failed' order by coalesce(finished_at, created_at) desc limit 1", (s["id"],))
-        failure = {"kind": row["kind"], "error": row["error"]} if row else {"kind": "", "error": ""}
+        info = retry.failure_info(None, s["id"]) or {"step": "", "message": ""}
+        failure = {"kind": row["kind"] if row else "", "error": row["error"] if row else "", "step": info["step"], "step_label": retry.step_label(info["step"]) if info["step"] else "",
+                   "message": info["message"], "jobs": retry.failed_jobs(s["id"])}
     return {"percent": round(percent, 1), "stages": stages, "failure": failure, "running": s["status"] in ("running", "waiting_jobs")}
 
 
@@ -99,8 +105,27 @@ def spend(series_id) -> dict:
     return {"batches": batches, "total_cost": _f(total), "video_spent": sum(b["spent"] for b in batches)}
 
 
+def draft_pilot(series_id) -> dict | None:
+    """When the pilot was rendered as lower-quality drafts: how many clips, what they cost at draft prices, and what the same clips and their lip-sync cost at full quality
+    (the price of rendering the pilot again after the approval). None when nothing is a draft."""
+    from app.media import costs
+
+    rows = db.fetch_all(
+        "select s.tier, s.fallback_used, s.spec, s.planned_duration, s.render_duration, cardinality(s.line_ids) line_count from shots s join episodes e on e.id = s.episode_id"
+        " where s.series_id = %s and e.batch = 'pilot' and s.spec ->> 'rendered_quality' = 'draft'", (series_id,))
+    if not rows:
+        return None
+    draft = final = 0.0
+    for r in rows:
+        args = (r["tier"], float(r["planned_duration"] or 0), r["render_duration"] or 0, r["line_count"], r["fallback_used"])
+        draft += costs.shot_clip_cost(*args, False, "draft")
+        final += costs.shot_clip_cost(*args, False, "final") + costs.shot_lipsync_cost(r["tier"], r["line_count"], r["render_duration"] or 0, r["fallback_used"])
+    return {"clips": len(rows), "draft_cost": round(draft, 2), "upgrade_cost": round(final, 2)}
+
+
 def projection(series_id) -> dict | None:
-    """Gate 4: (video spend on the pilot / pilot seconds) x planned seconds of the remaining episodes."""
+    """Gate 4: (video spend on the pilot / pilot seconds) x planned seconds of the remaining episodes. When the pilot was a lower-quality draft the pilot's spend is first
+    raised to what it would have cost at full quality, so the projection is the real price of the full build; `draft` carries the cost of rendering the pilot again."""
     pilot = db.fetch_one("select spent_usd from budgets where series_id = %s and batch = 'pilot'", (series_id,))
     if pilot is None:
         return None
@@ -109,9 +134,12 @@ def projection(series_id) -> dict | None:
         return None
     remaining = db.fetch_all("select runtime_seconds from episodes where series_id = %s and batch = 'full'", (series_id,))
     seconds = sum(_f(r["runtime_seconds"]) or AVERAGE_EPISODE_SECONDS for r in remaining)
-    per_second = _f(pilot["spent_usd"]) / pilot_seconds
-    return {"pilot_spend": _f(pilot["spent_usd"]), "pilot_seconds": pilot_seconds, "per_second": per_second, "remaining_episodes": len(remaining), "remaining_seconds": seconds,
-            "projected": per_second * seconds}
+    draft = draft_pilot(series_id)
+    spend = _f(pilot["spent_usd"])
+    at_full_quality = spend - draft["draft_cost"] + draft["upgrade_cost"] if draft else spend
+    per_second = at_full_quality / pilot_seconds
+    return {"pilot_spend": spend, "pilot_seconds": pilot_seconds, "per_second": per_second, "remaining_episodes": len(remaining), "remaining_seconds": seconds,
+            "projected": per_second * seconds, "draft": draft}
 
 
 def episode_grid(series_id) -> list[dict]:
@@ -144,7 +172,7 @@ def waiting_for(user: dict) -> list[dict]:
             out.append({"id": r["id"], "title": r["title"], "what": "Budget approval needed", "link": f"/productions/{r['id']}"})
         else:
             gate = r["current_stage"]
-            link = {"gate2": "review/story", "gate3": "review/look", "gate4": "review/episodes", "gate5": "review/episodes"}.get(gate, "")
+            link = {"gate2_summary": "review/story/summary", "gate2_cast": "review/story/cast", "gate2_script": "review/story/script", "gate3": "review/look", "gate4": "review/episodes", "gate5": "review/episodes"}.get(gate, "")
             out.append({"id": r["id"], "title": r["title"], "what": STAGE_LABELS.get(gate, gate), "link": f"/productions/{r['id']}" + (f"/{link}" if link else "")})
     return out
 

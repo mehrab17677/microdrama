@@ -3,6 +3,7 @@ clips and lip-sync, set inserts and the compile. Roles: director (shot list), co
 Nothing is stored until the checks pass; a failed check raises PermanentError listing every problem."""
 from __future__ import annotations
 
+import logging
 import os
 import tempfile
 from pathlib import Path
@@ -14,14 +15,16 @@ from app import db
 from app.config import dry_run, get_config
 from app.graphs import common, work
 from app.jobs.errors import PermanentError
-from app.media import compile as media_compile, ffmpeg, requests as media_requests, subtitles
+from app.media import compile as media_compile, costs as media_costs, ffmpeg, providers, requests as media_requests, subtitles
 from app.media.routing import method_tier, needs_lipsync, shot_model_key
 from app.models.shots import ShotList, ShotRequest
 from app.qa import face
 from app import placement
-from app.stages import brand as brand_stage, look, shots as shots_stage, story
+from app.stages import brand as brand_stage, look, shots as shots_stage, speech as speech_stage, story
 from app.stages.ingest import _cost_rows
-from app.vendors import eleven, falmedia, images, llm, storage
+from app.vendors import eleven, falmedia, higgsfield, images, llm, storage
+
+log = logging.getLogger(__name__)
 
 KINDS = ["llm_shot_list", "tts_line", "music_episode", "llm_shot_request", "image_keyframe", "ffmpeg_insert", "ffmpeg_compile"]
 
@@ -63,16 +66,19 @@ def _episode(job) -> dict:
 
 
 def tts_line(job: dict) -> dict:
-    """One dialogue line: pronunciations applied, audio tag in square brackets in front, the character's voice."""
+    """One dialogue line: pronunciations applied; the performed line (speech elements) when the writer wrote one, else the audio tag in square brackets in front; the character's voice."""
     sid = job["series_id"]
     line = db.fetch_one("select l.*, c.voice_id, c.name char_name from dialogue_lines l join characters c on c.id = l.character_id where l.id = %s", (job["request"]["line_id"],))
     if not line["voice_id"]:
         raise PermanentError(f"{line['char_name']} has no voice yet")
     ep = _episode(job)
     pairs = [(p["term"], p["spoken_as"]) for p in db.fetch_all("select term, spoken_as from pronunciations where series_id = %s", (sid,))]
-    text = eleven.apply_pronunciations(line["text"], pairs)
-    if line["audio_tag"]:
-        text = f"[{line['audio_tag']}] {text}"
+    if line["tts_text"] and speech_stage.enabled():       # the line as the writer performed it: tags in the syntax of this voice model
+        text = speech_stage.render_for_backend(eleven.apply_pronunciations(line["tts_text"], pairs), eleven.dialect_key())
+    else:
+        text = eleven.apply_pronunciations(line["text"], pairs)
+        if line["audio_tag"]:
+            text = f"[{line['audio_tag']}] {text}"
     language = common.get_series(sid)["language"]
     out, usage = eleven.speech(text, line["voice_id"], language, eleven.stable_seed(str(line["id"]), line["version"]))
     key = f"series/{sid}/episodes/{ep['number']:02d}/audio/line_{line['idx']}.mp3"
@@ -181,6 +187,7 @@ def keyframe_prompt(sid, shot: dict, labels: list[str], try_n: int) -> str:
         brand_prompt_block(sid, spec),
         "No text, no captions, no logos, no watermark." if not spec.get("placement_kind") in placement.VISUAL else "The only text or logo allowed is the one printed on the real product, exactly as in its reference pictures.",
         f"Variation {try_n}." if try_n else "",
+        (f"Reviewer correction to apply, from the finished episode: {spec['feedback_note']}" + (" The last reference image is the previous version of this frame: keep what works and change only what the correction asks." if spec.get("prev_keyframe") else "")) if spec.get("feedback_note") else "",
     ]
     return " ".join(p for p in parts if p)
 
@@ -211,13 +218,18 @@ def image_keyframe(job: dict) -> dict:
     shot = _shot(job)
     spec = shot["spec"]
     refs, labels, master = keyframe_references(sid, spec)
+    if spec.get("prev_keyframe"):                      # sent back by feedback: the rejected frame goes in last, to be corrected rather than redrawn from nothing
+        try:
+            refs.append(look.fetch_bytes(spec["prev_keyframe"]))
+        except Exception:  # noqa: BLE001 - gone from storage: the note alone still applies
+            pass
     floor = get_config("qa_thresholds")["face_match_min"]   # 0.36 (guide 11.1: keyframe_face uses the same threshold)
     usages, png, score, no_face = [], b"", None, False
     kind = spec.get("placement_kind") if spec.get("placement_kind") in placement.VISUAL else None
     brand_problems: list[str] = []
     vision_usages: list[dict] = []
     for try_n in range(3 if kind else 2):   # one more try when the face (or, for a brand shot, the product) does not match
-        png, usage = images.generate_image(keyframe_prompt(sid, shot, labels, try_n), refs or None)
+        png, usage = images.generate_image(keyframe_prompt(sid, shot, labels, try_n), refs or None, purpose="brand_keyframe" if kind else "keyframe", model=job["request"].get("model"))
         usages.append(usage)
         face_ok = True
         if look_handlers_real_faces() and master is not None and master["fv"] is not None:
@@ -254,7 +266,7 @@ def image_keyframe(job: dict) -> dict:
                     conn.execute("update shots set keyframe_r2_key = %s, status = 'keyframe_ready' where id = %s", (key, other["id"]))
     cost = sum(u["cost_usd"] for u in usages) + sum(u["cost_usd"] for u in vision_usages)
     return {"keyframe": key, "face_score": score, "references": len(refs), "actual_cost": round(cost, 6), "brand_checked": bool(kind),
-            "cost_log": [{"vendor": "openai", "model": u["model"], "units": 1, "unit_name": "image", "cost_usd": u["cost_usd"]} for u in usages] + _cost_rows(vision_usages)}
+            "cost_log": [{"vendor": u.get("vendor", "openai"), "model": u["model"], "units": 1, "unit_name": "image", "cost_usd": u["cost_usd"]} for u in usages] + _cost_rows(vision_usages)}
 
 
 def _brand_keyframe_check(sid, kind: str, png: bytes) -> tuple[bool, list[str], dict]:
@@ -287,6 +299,7 @@ def _brand_shot_request(job: dict, shot: dict) -> dict:
     mk = shot_model_key(shot)
     rules, rule_usage = shots_stage.learned_rules(sid, mk, shot["spec"]["action"])
     material = (f"Model: {mk}. Brand placement: {kind.replace('_', ' ')}.\nAction in the story: {shot['spec']['action']}\nCamera setup: {shots_stage.camera_text(shot, mk)}"
+                + (("\n" + shots_stage.feedback_line(shot["spec"])) if shot["spec"].get("feedback_note") else "")
                 + (("\nRules learned from earlier failures:\n" + "\n".join(f"- {r['rule_text']}" for r in rules)) if rules else ""))
     out, usage = llm.complete("compiler", BRAND_REQUEST_INSTRUCTIONS + brand_stage.build_action_instructions(kind), [{"role": "user", "content": material + story.notes_block(job)}],
                               schema=ShotRequest, fixture=lambda: ShotRequest(prompt=_one_sentence(shot["spec"]["action"]), camera_fixed=True))
@@ -325,7 +338,7 @@ def shot_audio_key(sid, shot: dict) -> str:
 
 def build_and_store_shot_audio(sid, shot: dict, total: float) -> dict:
     """shot_audio.mp3 for a speaking shot, `total` seconds long, uploaded to R2."""
-    lines = db.fetch_all("select audio_r2_key, duration_seconds from dialogue_lines where id = any(%s) order by idx", (shot["line_ids"],))
+    lines = db.fetch_all("select audio_r2_key, duration_seconds, gap from dialogue_lines where id = any(%s) order by idx", (shot["line_ids"],))
     if any(l["audio_r2_key"] is None for l in lines):
         raise PermanentError("a line of this shot has no voice-over yet")
     with tempfile.TemporaryDirectory() as tmp:
@@ -335,7 +348,8 @@ def build_and_store_shot_audio(sid, shot: dict, total: float) -> dict:
             storage.get_to_file(l["audio_r2_key"], f)
             files.append(f)
         out = Path(tmp) / "shot_audio.mp3"
-        info = ffmpeg.build_shot_audio(files, [float(l["duration_seconds"]) for l in lines], get_config("timing"), total, out)
+        timing = get_config("timing")
+        info = ffmpeg.build_shot_audio(files, [float(l["duration_seconds"]) for l in lines], timing, total, out, [speech_stage.gap_seconds(l["gap"], timing) for l in lines])
         storage.put_file(shot_audio_key(sid, shot), out)
     return info
 
@@ -347,26 +361,48 @@ class VideoClip:
         shot = _shot(job)
         if method_tier(shot["tier"], shot["fallback_used"], shot["line_count"]) == "B1":   # the avatar endpoint takes the audio: its length is the planned length
             build_and_store_shot_audio(sid, shot, float(shot["planned_duration"]))
+        if job.get("vendor") == "higgsfield":
+            try:
+                return higgsfield.submit(job["endpoint"], media_requests.resolve_keys(req["arguments"]), idempotency_key=str(job["id"]))
+            except (higgsfield.OutOfCredit, higgsfield.Unavailable) as exc:
+                fo = req.get("failover")
+                if not fo or not providers.failover_enabled():
+                    raise
+                log.warning("Higgsfield refused clip job %s (%s): rendering it on fal instead", job["id"], exc)
+                db.execute("update jobs set vendor = 'fal', endpoint = %s, request = request || %s where id = %s",
+                           (fo["endpoint"], Jsonb({"vendor": "fal", "endpoint": fo["endpoint"], "arguments": fo["arguments"], "model_key": fo["model_key"],
+                                                  "failed_over": str(exc)[:300]}), job["id"]))
+                return falmedia.submit(fo["endpoint"], media_requests.resolve_keys(fo["arguments"]))
         return falmedia.submit(job["endpoint"], media_requests.resolve_keys(req["arguments"]))
 
     @staticmethod
     def finalize(job):
         shot = _shot(job)
-        attempt = job["request"]["attempt"]
+        req = job["request"]
+        attempt = req["attempt"]
+        quality = req.get("quality", "final")
+        vendor = req.get("vendor") or job.get("vendor") or "fal"
         with tempfile.TemporaryDirectory() as tmp:
             local = falmedia.download(falmedia.video_url(job["result"]), Path(tmp) / "clip.mp4")
             info = ffmpeg.probe(local)
-            key = f"series/{job['series_id']}/episodes/{shot['episode_number']:02d}/shots/{shot['idx']}/raw_a{attempt}.mp4"
+            suffix = "_draft" if quality == "draft" else ""    # a draft and the final render of the same attempt never share a file (the lip-sync job key contains it)
+            key = f"series/{job['series_id']}/episodes/{shot['episode_number']:02d}/shots/{shot['idx']}/raw_a{attempt}{suffix}.mp4"
             storage.put_file(key, local)
+        marker = Jsonb({"rendered_quality": quality})
         with db.transaction() as conn:
-            if (info["width"], info["height"]) != (1080, 1920):   # not a failure: the compile scales and pads
+            if (info["width"], info["height"]) != (1080, 1920) and quality == "final":   # not a failure: the compile scales and pads (a draft is expected to be smaller)
                 conn.execute("insert into qa_results (series_id, episode_id, shot_id, qa_round, check_name, passed, detail) values (%s, %s, %s, 'precheck', 'resolution', false, %s)",
                              (job["series_id"], shot["episode_id"], shot["id"], Jsonb(info)))
             if needs_lipsync(shot["tier"], shot["line_count"], shot["fallback_used"]):
-                conn.execute("update shots set raw_clip_r2_key = %s, status = 'rendered' where id = %s", (key, shot["id"]))
+                conn.execute("update shots set raw_clip_r2_key = %s, status = 'rendered', spec = spec || %s where id = %s", (key, marker, shot["id"]))
             else:
-                conn.execute("update shots set raw_clip_r2_key = %s, final_clip_r2_key = %s, status = 'ready' where id = %s", (key, key, shot["id"]))
-        return {"probe": info}
+                conn.execute("update shots set raw_clip_r2_key = %s, final_clip_r2_key = %s, status = 'ready', spec = spec || %s where id = %s", (key, key, marker, shot["id"]))
+        model = req.get("model_key") or "kling_v3_pro"
+        seconds = float(shot["planned_duration"]) if model == "kling_avatar_v2_pro" else float(req.get("seconds") or shot["render_duration"])
+        cost = media_costs.clip_price(model, duration=seconds, audio=bool(req.get("audio")), quality=quality, vendor=vendor) if model != "kling_avatar_v2_pro" \
+            else falmedia.estimate_cost(model, duration=seconds)
+        return {"probe": info, "vendor": vendor, "quality": quality, "actual_cost": cost,
+                "cost_log": [{"vendor": vendor, "model": model + ("_draft" if quality == "draft" else ""), "units": seconds, "unit_name": "second", "cost_usd": cost}]}
 
 
 class Lipsync:
@@ -449,16 +485,18 @@ def ffmpeg_compile(job: dict) -> dict:
                 amb = work_dir / f"amb{n}.mp3"
                 storage.get_to_file(s["ambience_r2_key"], amb)
             if s["line_ids"]:
-                rows = db.fetch_all("select text, audio_r2_key, duration_seconds, alignment from dialogue_lines where id = any(%s) order by idx", (s["line_ids"],))
+                rows = db.fetch_all("select text, audio_r2_key, duration_seconds, alignment, gap from dialogue_lines where id = any(%s) order by idx", (s["line_ids"],))
                 files = []
                 for i, r in enumerate(rows):
                     f = work_dir / f"s{n}_{i}.mp3"
                     storage.get_to_file(r["audio_r2_key"], f)
                     files.append(f)
                 speech = work_dir / f"speech{n}.mp3"
-                ffmpeg.build_shot_audio(files, [float(r["duration_seconds"]) for r in rows], timing, max(planned, ffmpeg.LIPSYNC_AUDIO_SECONDS[0]), speech)
+                ffmpeg.build_shot_audio(files, [float(r["duration_seconds"]) for r in rows], timing, max(planned, ffmpeg.LIPSYNC_AUDIO_SECONDS[0]), speech,
+                                        [speech_stage.gap_seconds(r["gap"], timing) for r in rows])
                 media_compile.shot_audio_wav(planned, a, speech=speech, ambience=amb, ambience_db=ambience_db, gain_db=gain)
-                caption_shots.append({"start": start, "lines": [{"text": r["text"], "duration": float(r["duration_seconds"]), "words": (r["alignment"] or {}).get("words")} for r in rows]})
+                caption_shots.append({"start": start, "lines": [{"text": r["text"], "duration": float(r["duration_seconds"]), "words": (r["alignment"] or {}).get("words"),
+                                                                           "gap_before": speech_stage.gap_seconds(r["gap"], timing)} for r in rows]})
             elif s["tier"] == "INSERT":
                 media_compile.shot_audio_wav(planned, a, ambience=amb, ambience_db=ambience_db)
             else:

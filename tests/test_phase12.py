@@ -61,7 +61,7 @@ def test_a_finished_production_has_a_master_marketing_copy_and_a_delivery_page(f
     cost = c.get(f"/productions/{sid}/delivery/cost.csv")
     assert cost.status_code == 200 and cost.headers["content-disposition"].startswith("attachment") and cost.text.splitlines()[0] == "section,vendor,model,unit,units,cost_usd"
     total = float(db.fetch_one("select coalesce(sum(cost_usd), 0) t from cost_log where series_id = %s", (sid,))["t"])
-    assert f"total,,,,,{total:.4f}" in cost.text and "video_budget,fal,pilot" in cost.text and "by_episode" in cost.text and "compare it with the fal invoice" in cost.text.replace("until it is compared with the fal invoice", "compare it with the fal invoice")
+    assert f"total,,,,,{total:.4f}" in cost.text and "video_budget,higgsfield+fal,pilot" in cost.text and "by_episode" in cost.text and "compared with the Higgsfield and fal invoices" in cost.text
     qa = c.get(f"/productions/{sid}/delivery/qa.csv")
     assert qa.status_code == 200 and qa.text.splitlines()[0] == "episode,shot,round,check,passed,category,score,note" and "no lip-sync scorer: judged by people at the gates" in qa.text
     assert "runtime" in qa.text and "face_match" in qa.text
@@ -259,8 +259,8 @@ def approve_waiting(clients, sids):
             c.post(f"/productions/{sid}/pilot", data={"decision": "continue"})
         elif stage == "gate3":
             c.post(f"/productions/{sid}/gate/3", data={"decision": "approve", "voices": json.dumps(voices(sid))})
-        elif stage in ("gate2", "gate5"):
-            c.post(f"/productions/{sid}/gate/{stage[4:]}", data={"decision": "approve"})
+        elif stage.startswith("gate2_") or stage == "gate5":
+            c.post(f"/productions/{sid}/gate/{stage[4]}", data={"decision": "approve"})
 
 
 def test_three_productions_run_at_once_to_done_with_no_cross_talk(runner):

@@ -63,8 +63,33 @@ def latest_note(series_id, key: str) -> str:
     return row["detail"].get("text", "") if row else ""
 
 
+def latest_note_detail(series_id, key: str) -> dict:
+    """The whole detail object of the newest note with this key ({} when there is none): notes can carry structured data next to their text."""
+    row = db.fetch_one(
+        "select detail from audit_log where series_id = %s and action = %s order by created_at desc, id desc limit 1", (series_id, f"note:{key}")
+    )
+    return dict(row["detail"]) if row else {}
+
+
 def count_notes(series_id, key: str) -> int:
     return db.fetch_one("select count(*) n from audit_log where series_id = %s and action = %s", (series_id, f"note:{key}"))["n"]
+
+
+def retry_epoch(series_id, step: str) -> int:
+    """How many times a person retried this step after it failed for good. Each retry gives the step max_attempts more tries."""
+    return count_notes(series_id, f"retry:{step}")
+
+
+def retry_since(series_id, *steps: str):
+    """When the latest retry of any of these steps happened (None if never): a check step counts its redo notes and runs only after this moment."""
+    row = db.fetch_one("select max(created_at) t from audit_log where series_id = %s and action = any(%s)", (series_id, [f"note:retry:{x}" for x in steps]))
+    return row["t"] if row else None
+
+
+def count_notes_since(series_id, key: str, since) -> int:
+    if since is None:
+        return count_notes(series_id, key)
+    return db.fetch_one("select count(*) n from audit_log where series_id = %s and action = %s and created_at > %s", (series_id, f"note:{key}", since))["n"]
 
 
 def set_verdict(series_id, node: str, verdict: str) -> None:
@@ -75,12 +100,19 @@ def get_verdict(series_id, node: str) -> str:
     return latest_note(series_id, f"verdict:{node}")
 
 
-def gate_revs(series_id, gate: int) -> int:
+def gate_revs(series_id, gate: int, section: str | None = None) -> int:
     """How many times this gate sent work back (rejections, feedback): requests carry it so redone work
-    is new work. An approval does not count, so finished steps stay finished."""
+    is new work. An approval does not count, so finished steps stay finished. The story review counts per
+    section when one is given (a regeneration in a later section must not make an earlier step run again)."""
     return db.fetch_one(
-        "select count(*) n from gate_decisions where series_id = %s and gate = %s and decision not in ('approve','continue')", (series_id, gate)
+        "select count(*) n from gate_decisions where series_id = %s and gate = %s and decision not in ('approve','continue')"
+        " and (%s::text is null or section = %s)", (series_id, gate, section, section)
     )["n"]
+
+
+def runtime_range(series: dict) -> tuple[float, float]:
+    """The accepted episode runtime in seconds, set per series at the summary review (default 75 to 90)."""
+    return float(series.get("runtime_min_seconds") or 75), float(series.get("runtime_max_seconds") or 90)
 
 
 def latest_brief(series_id) -> dict:
@@ -92,10 +124,7 @@ def latest_bible(series_id) -> dict | None:
 
 
 def speaking_codes(series_id) -> set[str]:
-    bible = latest_bible(series_id)
-    if not bible:
-        return set()
-    return {c["code"] for c in bible["content"].get("characters", []) if c.get("speaks", True)}
+    return {r["code"] for r in db.fetch_all("select code from characters where series_id = %s and speaks", (series_id,))}
 
 
 def batch_episodes(series_id, batch: str, statuses: tuple[str, ...] | None = None) -> list[dict]:

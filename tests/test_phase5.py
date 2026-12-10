@@ -122,9 +122,14 @@ def test_dry_run_production_goes_from_start_to_done_with_every_gate(runner):
     sid = start(c)
     assert db.fetch_one("select status, current_stage from series where id = %s", (sid,)) == {"status": "running", "current_stage": "story"}
 
-    drive(runner, sid, at_gate(2))
+    drive(runner, sid, at_gate("2a"))
     assert len(alerts_of("gate_open")) == 2                                      # owner and admin
-    assert gate(c, sid, 2, decision="approve").status_code == 303
+    assert gate(c, sid, 2, section="summary", decision="approve").status_code == 303
+    drive(runner, sid, at_gate("2b"))
+    assert gate(c, sid, 2, section="cast", decision="approve").status_code == 303
+    drive(runner, sid, at_gate("2c"))
+    assert len(alerts_of("gate_open")) == 6                                      # one alert per section, to the owner and the admin
+    assert gate(c, sid, 2, section="script", decision="approve").status_code == 303
 
     drive(runner, sid, at_gate(3))
     assert db.fetch_one("select count(*) n from character_assets where series_id = %s and kind = 'master'", (sid,))["n"] == 2
@@ -146,7 +151,8 @@ def test_dry_run_production_goes_from_start_to_done_with_every_gate(runner):
     assert s["current_stage"] == "done" and s["waiting_group"] is None
     assert db.fetch_one("select count(*) n from jobs where series_id = %s and status <> 'succeeded'", (sid,))["n"] == 0
     assert db.fetch_one("select max(attempt) m from jobs where series_id = %s", (sid,))["m"] == 1
-    assert [r["gate"] for r in db.fetch_all("select gate from gate_decisions where series_id = %s order by gate", (sid,))] == [0, 1, 2, 3, 4, 5]
+    assert [r["gate"] for r in db.fetch_all("select gate from gate_decisions where series_id = %s order by gate", (sid,))] == [0, 1, 2, 2, 2, 3, 4, 5]
+    assert [r["section"] for r in db.fetch_all("select section from gate_decisions where series_id = %s and gate = 2 order by created_at", (sid,))] == ["summary", "cast", "script"]
     assert {r["batch"] for r in db.fetch_all("select batch from budgets where series_id = %s", (sid,))} == {"pilot", "full"}
     assert db.fetch_one("select count(*) n from alerts where kind = 'action_finished' and series_id = %s", (sid,))["n"] == 1
     from app.vendors import storage
@@ -187,7 +193,7 @@ def test_deciding_a_gate_twice_returns_409(runner):
     again = gate(c, sid, 2, decision="approve")
     assert again.status_code == 409 and "already decided" in again.text
     assert gate(c, sid, 3, decision="approve").status_code == 409                   # not at gate 3 yet
-    assert db.fetch_one("select count(*) n from graph_commands where series_id = %s and kind = 'resume' and payload->>'type' = 'gate'", (sid,))["n"] == 1
+    assert db.fetch_one("select count(*) n from graph_commands where series_id = %s and kind = 'resume' and payload->>'type' = 'gate' and payload->>'section' = 'script'", (sid,))["n"] == 1
 
 
 def test_two_people_deciding_at_once_get_exactly_one_decision(runner):
@@ -205,8 +211,8 @@ def test_two_people_deciding_at_once_get_exactly_one_decision(runner):
     [t.start() for t in ts]
     [t.join() for t in ts]
     assert sorted(results) == [303, 409]
-    assert db.fetch_one("select count(*) n from gate_decisions where series_id = %s and gate = 2", (sid,))["n"] == 1
-    assert db.fetch_one("select count(*) n from graph_commands where series_id = %s and kind = 'resume' and payload->>'type' = 'gate'", (sid,))["n"] == 1
+    assert db.fetch_one("select count(*) n from gate_decisions where series_id = %s and gate = 2 and section = 'script'", (sid,))["n"] == 1
+    assert db.fetch_one("select count(*) n from graph_commands where series_id = %s and kind = 'resume' and payload->>'type' = 'gate' and payload->>'section' = 'script'", (sid,))["n"] == 1
 
 
 def test_only_the_owner_or_admin_can_decide(runner):
@@ -430,7 +436,7 @@ def test_beat_sheet_errors_send_the_step_round_again_twice_at_most(runner):
 
     HANDLERS["llm_beats"] = SimpleNamespace(run=always_bad)
     sid2 = start(client())
-    drive(runner, sid2, is_status("failed"))
+    drive(runner, sid2, is_status("failed"), story=True)
     assert len(jobs_of(sid2, "llm_beats")) == 3
     assert "kept failing validation" in alerts_of("step_failed")[0]["message"]
 
@@ -459,31 +465,38 @@ def test_a_shot_list_that_breaks_the_rules_is_redone(runner):
 
 # ---------------------------------------------------------------- story and look rejections
 
-def test_rejecting_the_scripts_redoes_only_the_scripts(runner):
+def test_regenerating_scripts_redoes_only_the_chosen_scripts(runner):
     c = client()
     sid = start(c)
     drive(runner, sid, at_gate(2))
     assert len(jobs_of(sid, "llm_script")) == 5
-    assert gate(c, sid, 2, decision="reject", notes="tighter dialogue", target="scripts").status_code == 303
-    drive(runner, sid, at_gate(2))
-    assert len(jobs_of(sid, "llm_bible")) == 1 and len(jobs_of(sid, "llm_beats")) == 1       # untouched
+    regen = {"episodes": [{"number": 2, "what": "script", "feedback": "tighter dialogue"}, {"number": 4, "what": "script", "feedback": "tighter dialogue"}]}
+    assert gate(c, sid, 2, section="script", decision="regenerate", regen=json.dumps(regen)).status_code == 303
+    drive(runner, sid, at_gate("2c"))
+    assert all(len(jobs_of(sid, k)) == 1 for k in ("llm_bible", "llm_cast", "llm_wardrobe", "llm_beats"))       # untouched
     scripts = jobs_of(sid, "llm_script")
-    assert len(scripts) == 10 and {j["request"]["notes"] for j in scripts[5:]} == {"tighter dialogue"} and {j["request"]["rev"] for j in scripts[5:]} == {1}
+    assert len(scripts) == 7 and {j["request"]["episode"] for j in scripts[5:]} == {2, 4}
+    assert {j["request"]["feedback"] for j in scripts[5:]} == {"tighter dialogue"} and {j["request"]["rev"] for j in scripts[5:]} == {1}
     assert len(jobs_of(sid, "llm_continuity")) == 2 and len(jobs_of(sid, "llm_originality")) == 2
-    assert [d["decision"] for d in db.fetch_all("select decision from gate_decisions where series_id = %s and gate = 2 order by round", (sid,))] == ["reject"]
+    assert [d["decision"] for d in db.fetch_all("select decision from gate_decisions where series_id = %s and gate = 2 and section = 'script' order by round", (sid,))] == ["regenerate"]
     assert gate(c, sid, 2, decision="approve").status_code == 303
-    assert db.fetch_one("select count(*) n from gate_decisions where series_id = %s and gate = 2", (sid,))["n"] == 2
+    assert db.fetch_one("select count(*) n from gate_decisions where series_id = %s and gate = 2 and section = 'script'", (sid,))["n"] == 2
 
 
-def test_rejecting_the_bible_redoes_the_story_from_the_top(runner):
+def test_regenerating_the_summary_writes_it_again_and_waits_for_approval_again(runner):
     c = client()
     sid = start(c)
-    drive(runner, sid, at_gate(2))
-    gate(c, sid, 2, decision="reject", notes="a different cast", target="bible")
-    drive(runner, sid, at_gate(2))
-    assert len(jobs_of(sid, "llm_bible")) == 2 and len(jobs_of(sid, "llm_beats")) == 2 and len(jobs_of(sid, "llm_script")) == 10
-    assert jobs_of(sid, "llm_bible")[1]["request"]["notes"] == "a different cast"
+    drive(runner, sid, at_gate("2a"))
+    assert len(jobs_of(sid, "llm_bible")) == 1 and jobs_of(sid, "llm_cast") == [] and jobs_of(sid, "llm_beats") == []       # nothing after the summary has run
+    assert gate(c, sid, 2, section="summary", decision="regenerate").status_code == 400                                         # feedback is needed
+    assert gate(c, sid, 2, section="summary", decision="regenerate", notes="a different cast").status_code == 303
+    drive(runner, sid, at_gate("2a"))
+    bibles = jobs_of(sid, "llm_bible")
+    assert len(bibles) == 2 and bibles[1]["request"]["feedback"] == "a different cast" and bibles[1]["request"]["rev"] == 1
     assert db.fetch_one("select count(*) n from story_bibles where series_id = %s", (sid,))["n"] == 2
+    assert jobs_of(sid, "llm_cast") == []
+    drive(runner, sid, at_gate(2))                                                                                              # approving it opens the rest
+    assert len(jobs_of(sid, "llm_cast")) == 1 and len(jobs_of(sid, "llm_beats")) == 1
 
 
 def test_rejecting_the_look_redoes_only_the_listed_assets(runner):
@@ -719,10 +732,13 @@ def test_routing_costs_and_requests():
     assert costs.shot_clip_cost("A", 8, 8, 0) > costs.shot_clip_cost("B2", 8, 8, 1) > 0 and costs.shot_clip_cost("INSERT", 4, 4, 0) == 0
     assert costs.shot_lipsync_cost("B2", 3, 8) == pytest.approx(0.14) and costs.shot_lipsync_cost("A", 0, 8) == 0
     shot = {"id": "s1", "keyframe_r2_key": "k.png", "render_duration": 8, "attempts": 0, "line_count": 3}
-    req = r.video_request("B2", shot, "p", False)
-    assert req["arguments"]["generate_audio"] is False and req["arguments"]["duration"] == "8" and req["arguments"]["aspect_ratio"] == "9:16" and req["arguments"]["image_key"] == "k.png"
-    assert r.video_request("A", shot, "p", True)["arguments"]["generate_audio"] is True
+    req = r.video_request("B2", shot, "p", False)      # Kling V3 Pro: start_image_url, duration as text, no aspect_ratio (it follows the picture)
+    assert req["arguments"]["generate_audio"] is False and req["arguments"]["duration"] == "8" and req["arguments"]["start_image_key"] == "k.png" and "aspect_ratio" not in req["arguments"]
+    silent = {**shot, "line_count": 0}
+    assert r.video_request("A", silent, "p", True)["arguments"]["generate_audio"] is True
     assert r.video_request("C", shot, "p", False)["arguments"]["generate_audio"] is False and "aspect_ratio" not in r.video_request("C", shot, "p", False)["arguments"]
+    fallback = r.video_request("S", shot, "p", False)["arguments"]      # Seedance 2.0 image-to-video
+    assert fallback["aspect_ratio"] == "9:16" and fallback["image_key"] == "k.png" and fallback["resolution"] == "1080p"
     assert r.stable_seed("s1", 0) != r.stable_seed("s1", 1) and r.stable_seed("s1", 0) == int(hashlib.sha256(b"s10").hexdigest()[:8], 16)
 
 

@@ -73,7 +73,9 @@ def episode_events(language: str, shots: list[dict], timing: dict) -> list[tuple
     events: list[tuple[float, float, str]] = []
     for shot in shots:
         offset = timing["pad_head"]
-        for line in shot["lines"]:
+        for i, line in enumerate(shot["lines"]):
+            if i:
+                offset += line.get("gap_before", timing["line_gap"])       # the silence the writer asked for before this line
             events += line_chunks(line["text"], language, shot["start"] + offset, line["duration"], line.get("words"))
-            offset += line["duration"] + timing["line_gap"]
+            offset += line["duration"]
     return events

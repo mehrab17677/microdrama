@@ -110,7 +110,7 @@ The code reads every key from environment variables (guide §1). Placeholders wo
 - Pydantic schemas in `app/models/`. Prompt assembly order from §9.2.
 - Real handlers for `llm_bible`, `llm_beats`, `llm_placement_plan`, `llm_script`, `llm_continuity`, `llm_wardrobe` and `llm_originality` (blocklist, 8-word runs, cosine over `originality_cosine_max`, LLM plot check). `validate_beats` allows two redos at most.
 - Review: story page.
-- **Tests:** validation failures redo at most twice; a blocklist term fails originality; a Gate 2 rejection with target scripts redoes only the scripts.
+- **Tests:** validation failures redo at most twice; a blocklist term fails originality; a Gate 2 regeneration of scripts redoes only the chosen scripts (see docs/STORY_GATES.md: Gate 2 is now three sections).
 
 ### Phase 7 — Look (§9.5, §11.1)
 - `qa/face.py`: YuNet and SFace (read the OpenCV docs for the constructor arguments), with the model files in `models/`.

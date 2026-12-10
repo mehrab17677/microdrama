@@ -27,9 +27,10 @@ from app.jobs import ledger
 from app.feedback import STORY_DECLINE
 from app.media import durations
 from app.media.routing import method_tier
-from app.models.enums import AlertKind
+from app.models.enums import AlertKind, story_stage
 from app.qa import face
 from app.stages import look as look_stage
+from app.stages import speech
 from app.stages import validation
 from app.vendors import images
 
@@ -55,9 +56,9 @@ def make_wait(name: str):
     return node
 
 
-def make_gate(n: int):
+def make_gate(n: int, section: str | None = None):
     def node(state):
-        payload = interrupt({"type": "human_gate", "gate": n})
+        payload = interrupt({"type": "human_gate", "gate": n, **({"section": section} if section else {})})
         return {"last_resume": payload}
     return node
 
@@ -122,27 +123,29 @@ def add_step(g: StateGraph, name: str, stage: str | None, items_fn: Callable, ne
     g.add_conditional_edges(f"wait_{name}", after_wait(name, next_))
 
 
-def make_prepare_gate(n: int, stage_note: str, link: str, before: Callable | None = None):
+def make_prepare_gate(n: int, stage_note: str, link: str, before: Callable | None = None, section: str | None = None):
+    stage = story_stage(section) if section else f"gate{n}"
+
     def node(state):
         sid, batch, _ = _ids(state)
         if _dead(sid):
             return {}
         s = get_series(sid)
-        already = s["status"] == "waiting_gate" and s["current_stage"] == f"gate{n}"
+        already = s["status"] == "waiting_gate" and s["current_stage"] == stage
         if before and not already:
             before(sid, batch)
         with db.transaction() as conn:
-            conn.execute("update series set status = 'waiting_gate', current_stage = %s, waiting_group = null, updated_at = now() where id = %s", (f"gate{n}", sid))
+            conn.execute("update series set status = 'waiting_gate', current_stage = %s, waiting_group = null, updated_at = now() where id = %s", (stage, sid))
             if not already:
                 alerts.notify(common.recipients(conn, sid), AlertKind.gate_open, stage_note, link.format(id=sid), sid, conn=conn)
         return {}
-    node.__name__ = f"prepare_gate{n}"
+    node.__name__ = f"prepare_gate{n}" + (f"_{section}" if section else "")
     return node
 
 
-def gate_payload(state, gate: int) -> dict | None:
+def gate_payload(state, gate: int, section: str | None = None) -> dict | None:
     p = state.get("last_resume") or {}
-    return p if p.get("type") == "gate" and p.get("gate") == gate else None
+    return p if p.get("type") == "gate" and p.get("gate") == gate and p.get("section") == section else None
 
 
 # ------------------------------------------------------------------ story stage nodes
@@ -207,9 +210,10 @@ def validate_beats(state):
         if common.latest_note(sid, "beats_errors"):
             common.add_note(sid, "beats_errors", "")
         return {}
+    since = common.retry_since(sid, "validate_beats")     # a retry by a person gives the check a fresh allowance of redos
     runs = db.fetch_one(
-        "select count(*) n from jobs where series_id = %s and kind = 'llm_beats' and status = 'succeeded' and (request->>'rev')::int = %s",
-        (sid, common.gate_revs(sid, 2)),
+        "select count(*) n from jobs where series_id = %s and kind = 'llm_beats' and status = 'succeeded' and (request->>'rev')::int = %s and created_at > coalesce(%s, '-infinity'::timestamptz)",
+        (sid, common.gate_revs(sid, 2, "script"), since),
     )["n"]
     if runs >= 3:
         common.fail_series(sid, "validate_beats", "the beat sheet kept failing validation: " + "; ".join(errors[:5]))
@@ -230,33 +234,46 @@ def after_beats(state):
     return "enq_placement" if get_series(state["series_id"])["category"] == "ad_placement" else "validate_beats"
 
 
-def route_gate2(state):
-    p = gate_payload(state, 2)
+def route_gate2_summary(state):
+    """Approve opens the cast; a regeneration (the feedback is already stored) writes the summary again and returns here."""
+    p = gate_payload(state, 2, "summary")
     if not p:
-        return "gate2"
-    return "enq_traits" if p["decision"] == "approve" else "reject_story"
+        return "gate2_summary"
+    return "enq_cast" if p["decision"] == "approve" else "enq_bible"
 
 
-def reject_story(state):
-    """Reset what the rejected target produced so its step runs again (reviewer notes are already stored)."""
+def route_gate2_cast(state):
+    p = gate_payload(state, 2, "cast")
+    if not p:
+        return "gate2_cast"
+    return "enq_beats" if p["decision"] == "approve" else "enq_regen_cast"
+
+
+def route_gate2_script(state):
+    p = gate_payload(state, 2, "script")
+    if not p:
+        return "gate2_script"
+    return "enq_outfits_final" if p["decision"] == "approve" else "regen_script"
+
+
+def regen_script(state):
+    """The reviewer sent episodes back. A script goes back to 'outlined' (its text stays until the new one replaces it, so the model sees it);
+    a beat is rewritten by its own job first, which also drops that episode's script."""
     sid, _, _ = _ids(state)
-    target = (gate_payload(state, 2) or {}).get("target")
+    if _dead(sid):
+        return {}
     with db.transaction() as conn:
-        if target == "bible":
-            conn.execute("delete from episodes where series_id = %s", (sid,))
-            conn.execute("delete from characters where series_id = %s", (sid,))
-            conn.execute("delete from sets where series_id = %s", (sid,))
-        elif target == "beats":
-            conn.execute("delete from episodes where series_id = %s", (sid,))
-        elif target == "scripts":
-            conn.execute("delete from dialogue_lines where series_id = %s", (sid,))
-            conn.execute("update episodes set status = 'outlined', script = null, runtime_seconds = null where series_id = %s", (sid,))
-            conn.execute("delete from wardrobe_items where series_id = %s", (sid,))
+        for e in common.latest_note_detail(sid, "script_regen").get("episodes", []):
+            if e["what"] == "script":
+                conn.execute("update episodes set status = 'outlined' where series_id = %s and number = %s", (sid, e["number"]))
     return {}
 
 
-def route_reject_story(state):
-    return {"bible": "enq_bible", "beats": "enq_beats", "scripts": "enq_scripts"}.get((gate_payload(state, 2) or {}).get("target"), "enq_bible")
+def route_regen_script(state):
+    sid = state["series_id"]
+    if _dead(sid):
+        return END
+    return "enq_regen_beats" if any(e["what"] == "beat" for e in common.latest_note_detail(sid, "script_regen").get("episodes", [])) else "enq_scripts"
 
 
 # ------------------------------------------------------------------ look stage nodes
@@ -342,13 +359,43 @@ def route_gate3(state):
     return "lock_look" if p["decision"] == "approve" else "reject_look"
 
 
+PACK_KINDS_DEPENDING_ON_MASTER = ("turnaround", "expression", "wardrobe", "pose", "lineup")
+
+
 def reject_look(state):
-    """Delete the listed assets so enq_packs makes them again; the notes and rev change the request."""
+    """The Look gate sent pictures back. For each one: remember the reviewer's note, the model chosen (Nano Banana Pro, or the default) and the rejected
+    picture itself in a `look_redo` note (the redo's job request carries them, so the model sees the note and edits the old picture), then delete it so
+    its step makes it again. A rejected master also removes that character's sheets and the line-up, because they were drawn from it."""
     sid, _, _ = _ids(state)
-    ids = [i.strip() for i in ((gate_payload(state, 3) or {}).get("target") or "").split(",") if i.strip()]
-    if ids:
-        db.execute("delete from character_assets where series_id = %s and id::text = any(%s)", (sid, ids))
+    p = gate_payload(state, 3) or {}
+    notes, model = (p.get("notes") or "").strip(), (p.get("image_model") or "").strip()
+    with db.transaction() as conn:
+        for raw in [i.strip() for i in (p.get("target") or "").split(",") if i.strip()]:
+            if raw.startswith("set:"):
+                plate = conn.execute("select id, plate_r2_key from sets where series_id = %s and id::text = %s", (sid, raw[4:])).fetchone()
+                if plate:
+                    audit.log(conn, None, "note:look_redo", sid, {"text": notes, "identity": f"plate:{plate['id']}", "model": model, "prev": plate["plate_r2_key"]})
+                    conn.execute("update sets set plate_r2_key = null where id = %s", (plate["id"],))
+                continue
+            a = conn.execute("select * from character_assets where series_id = %s and id::text = %s", (sid, raw)).fetchone()
+            if a is None:
+                continue
+            if a["kind"] == "voice_sample":    # a swapped voice: the voice step designs candidates again; there is no picture to correct
+                conn.execute("delete from character_assets where id = %s", (a["id"],))
+                continue
+            audit.log(conn, None, "note:look_redo", sid, {"text": notes, "identity": work.look_identity(a["kind"], a["character_id"], a["tags"]), "model": model, "prev": a["r2_key_clean"]})
+            conn.execute("delete from character_assets where id = %s", (a["id"],))
+            if a["kind"] == "master":
+                conn.execute("delete from character_assets where series_id = %s and (character_id = %s or kind = 'lineup') and kind = any(%s)", (sid, a["character_id"], list(PACK_KINDS_DEPENDING_ON_MASTER)))
     return {}
+
+
+def route_reject_look(state):
+    """A rejected master is made again first (then likeness, then the sheets); otherwise straight to the sheets and plates."""
+    sid = state["series_id"]
+    if _dead(sid):
+        return END
+    return "enq_masters" if work.masters_items(sid, "", 0) else "enq_packs"
 
 
 def lock_look(state):
@@ -372,7 +419,28 @@ def start_batch(state):
     return {}
 
 
+def upgrade_draft_pilot(sid) -> int:
+    """After the pilot approval (Gate 4): every pilot clip that was rendered as a lower-quality draft is rendered again at full quality from the same approved
+    keyframe, prompt, voice-over and camera. The episode joins the full batch (as a reworked episode does), so the clip, lip-sync, sound, compile and QA steps run
+    for it again and the final cut is checked at Gate 5. Brand shots, inserts and anything already final are left alone. Returns the number of shots reset."""
+    reset = 0
+    with db.transaction() as conn:
+        for e in conn.execute(
+            "select e.id, e.number from episodes e where e.series_id = %s and e.batch = 'pilot' and exists"
+            " (select 1 from shots s where s.episode_id = e.id and s.spec ->> 'rendered_quality' = 'draft')", (sid,)).fetchall():
+            n = conn.execute(
+                "update shots set status = 'keyframe_ready', raw_clip_r2_key = null, final_clip_r2_key = null, sync_attempts = 0, spec = spec || '{\"quality\": \"final\"}'::jsonb"
+                " where episode_id = %s and tier <> 'INSERT' and spec ->> 'rendered_quality' = 'draft'", (e["id"],)).rowcount
+            conn.execute("update episodes set batch = 'full', status = 'rendered' where id = %s", (e["id"],))
+            audit.log(conn, None, f"note:draft_upgrade:{e['number']}", sid, {"text": f"{n} pilot clip(s) are rendered again at full quality after the approval"})
+            reset += n
+    return reset
+
+
 def to_full_batch(state):
+    sid, _, _ = _ids(state)
+    if not _dead(sid):
+        upgrade_draft_pilot(sid)
     return {"batch": "full", "round": 0}
 
 
@@ -392,7 +460,7 @@ def validate_shots(state):
         errors = validation.validate_shot_rows(e["id"])
         if not errors:
             continue
-        if common.count_notes(sid, f"shots_redo:{e['number']}") >= 2:
+        if common.count_notes_since(sid, f"shots_redo:{e['number']}", common.retry_since(sid, "validate_shots", "fit_durations")) >= 2:
             common.fail_series(sid, "validate_shots", f"episode {e['number']} shot list kept failing: " + "; ".join(errors[:4]))
             return {}
         with db.transaction() as conn:
@@ -417,16 +485,18 @@ def fit_durations(state):
     if _dead(sid):
         return {}
     timing = get_config("timing")
+    runtime = common.runtime_range(get_series(sid))
     for e in common.batch_episodes(sid, batch, ("shots_planned",)):
-        lines = db.fetch_all("select id, duration_seconds from dialogue_lines where episode_id = %s", (e["id"],))
+        lines = db.fetch_all("select id, duration_seconds, gap from dialogue_lines where episode_id = %s", (e["id"],))
         if any(l["duration_seconds"] is None for l in lines):
             continue  # a line failed to voice; the step that owned it already reported it
         dur = {l["id"]: float(l["duration_seconds"]) for l in lines}
+        gap = {l["id"]: speech.gap_seconds(l["gap"], timing) for l in lines}
         shots = db.fetch_all("select id, idx, tier, line_ids, spec from shots where episode_id = %s order by idx", (e["id"],))
         fitted = durations.fit_episode(
-            [{"idx": s["idx"], "tier": s["tier"], "line_durations": [dur[i] for i in s["line_ids"]], "est_seconds": s["spec"].get("est_seconds"), "fixed": bool(s["spec"].get("brand"))} for s in shots], timing)
+            [{"idx": s["idx"], "tier": s["tier"], "line_durations": [dur[i] for i in s["line_ids"]], "line_gaps": [gap[i] for i in s["line_ids"]], "est_seconds": s["spec"].get("est_seconds"), "fixed": bool(s["spec"].get("brand"))} for s in shots], timing, runtime)
         if fitted["too_long"]:
-            if common.count_notes(sid, f"shots_redo:{e['number']}") >= 2:
+            if common.count_notes_since(sid, f"shots_redo:{e['number']}", common.retry_since(sid, "validate_shots", "fit_durations")) >= 2:
                 common.fail_series(sid, "fit_durations", f"episode {e['number']} still has a shot over 10 s after redoing the shot list")
                 return {}
             msg = "; ".join(f"shot {i} needs {fitted['planned'][i]:.1f} s; split it" for i in fitted["too_long"])
@@ -629,19 +699,22 @@ def apply_feedback(state):
                 continue
             if ep and ep["batch"] != batch:
                 conn.execute("update episodes set batch = %s where id = %s", (batch, ep["id"]))
-            fb = Jsonb({"feedback_id": str(f["id"])})
+            from app.intake import clean_text
+
+            fb_base = {"feedback_id": str(f["id"]), "feedback_note": clean_text(f["note"], 500)}   # the note itself reaches the keyframe prompt and the shot-request writer
             status_for_episode = "rendered"
             for s in conn.execute("select * from shots where id = any(%s)", (f["shot_ids"],)).fetchall():
                 if cat in ("picture", "brand", "lipsync", "voice"):
                     from app import placement
 
                     placement.reset_for_shot(conn, s["id"])   # the shot is rendered again: a placement approval no longer holds
+                fb = Jsonb({**fb_base, **({"prev_keyframe": s["keyframe_r2_key"]} if cat in ("picture", "brand") and s["keyframe_r2_key"] else {})})   # the rejected frame is shown to the model as the picture to correct
                 if cat in ("picture", "brand"):
                     new = "keyframe_ready" if s["tier"] == "INSERT" else "planned"   # an insert has no keyframe: it is rebuilt from the plate
                     conn.execute("update shots set status = %s, attempts = 0, sync_attempts = 0, fallback_used = false, keyframe_r2_key = null, raw_clip_r2_key = null,"
                                  " final_clip_r2_key = null, spec = spec || %s where id = %s", (new, fb, s["id"]))
                 elif cat == "lipsync":
-                    new = "rendered" if method_tier(s["tier"], s["fallback_used"], len(s["line_ids"])) in ("B2", "C") else "keyframe_ready"
+                    new = "rendered" if method_tier(s["tier"], s["fallback_used"], len(s["line_ids"])) in ("B2", "C", "S") else "keyframe_ready"
                     conn.execute("update shots set status = %s, sync_attempts = 0, spec = spec || %s where id = %s", (new, fb, s["id"]))
                 elif cat == "voice":
                     conn.execute("update dialogue_lines set version = version + 1, audio_r2_key = null, audio_tag = null, duration_seconds = null, alignment = null where id = any(%s)", (s["line_ids"],))
@@ -685,20 +758,30 @@ def build_production_graph() -> StateGraph:
     g.add_node("gate1", make_gate(1))
     g.add_edge("prepare_gate1", "gate1")
     g.add_conditional_edges("gate1", route_gate1)
-    add_step(g, "bible", "story", W.bible_items, "enq_beats")
-    add_step(g, "beats", "story", W.beats_items, after_beats)
+    add_step(g, "bible", "story", W.bible_items, "prepare_gate2_summary")              # the series summary (Gate 2a)
+    add_step(g, "cast", "story", W.cast_items, "enq_wardrobe")                         # characters and sets, then their outfits (Gate 2b)
+    add_step(g, "wardrobe", "story", W.wardrobe_items, "prepare_gate2_cast")
+    add_step(g, "regen_cast", "story", W.regen_cast_items, "prepare_gate2_cast")
+    add_step(g, "beats", "story", W.beats_items, after_beats)                          # beat sheet and scripts (Gate 2c)
+    add_step(g, "regen_beats", "story", W.regen_beats_items, after_beats)
     add_step(g, "placement", "story", W.placement_items, "validate_beats")
     g.add_node("validate_beats", validate_beats)
     g.add_conditional_edges("validate_beats", route_validate_beats)
     add_step(g, "scripts", "story", W.scripts_items, "enq_continuity")
     add_step(g, "continuity", "story", W.continuity_items, "enq_story_checks")
-    add_step(g, "story_checks", "story", W.story_check_items, "prepare_gate2")
-    g.add_node("prepare_gate2", make_prepare_gate(2, "The story is ready for your review.", "/productions/{id}/review/story"))
-    g.add_node("gate2", make_gate(2))
-    g.add_edge("prepare_gate2", "gate2")
-    g.add_conditional_edges("gate2", route_gate2)
-    g.add_node("reject_story", reject_story)
-    g.add_conditional_edges("reject_story", route_reject_story)
+    add_step(g, "story_checks", "story", W.story_check_items, "enq_outfits")
+    add_step(g, "outfits", "story", W.outfit_items, "prepare_gate2_script")
+    add_step(g, "outfits_final", "story", W.outfit_items, "enq_traits")                # runs again after approval only if a script was edited by hand
+    # the story review has three sections, decided in order (summary, cast, then beats and scripts)
+    for section, note, route in (("summary", "The series summary is ready for your review.", route_gate2_summary),
+                                 ("cast", "The characters, sets and wardrobe are ready for your review.", route_gate2_cast),
+                                 ("script", "The beat sheet and scripts are ready for your review.", route_gate2_script)):
+        g.add_node(f"prepare_gate2_{section}", make_prepare_gate(2, note, f"/productions/{{id}}/review/story/{section}", section=section))
+        g.add_node(f"gate2_{section}", make_gate(2, section))
+        g.add_edge(f"prepare_gate2_{section}", f"gate2_{section}")
+        g.add_conditional_edges(f"gate2_{section}", route)
+    g.add_node("regen_script", regen_script)
+    g.add_conditional_edges("regen_script", route_regen_script)
 
     # --- look
     add_step(g, "traits", "visual", W.traits_items, "enq_masters")
@@ -714,7 +797,7 @@ def build_production_graph() -> StateGraph:
     g.add_edge("prepare_gate3", "gate3")
     g.add_conditional_edges("gate3", route_gate3)
     g.add_node("reject_look", reject_look)
-    g.add_edge("reject_look", "enq_packs")
+    g.add_conditional_edges("reject_look", route_reject_look)
     g.add_node("lock_look", lock_look)
     g.add_edge("lock_look", "start_batch")
 

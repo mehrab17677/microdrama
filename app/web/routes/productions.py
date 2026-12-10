@@ -9,12 +9,14 @@ from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, Uplo
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 
 from app import db, decisions, intake, library
+from app.models.enums import STORY_SECTIONS, parse_gate
+from app.models.story import EpisodeScript
 from app.web.deps import get_current_user, require_decider
 from app.web.templating import templates
 
 router = APIRouter()
 
-STAGES = ["gate0", "gate1", "story", "gate2", "visual", "gate3", "build", "qa", "gate4", "gate5", "delivery", "done"]
+STAGES = ["gate0", "gate1", "story", "gate2_summary", "gate2_cast", "gate2_script", "visual", "gate3", "build", "qa", "gate4", "gate5", "delivery", "done"]
 
 
 def _read(files: list[UploadFile]) -> list[tuple[str, bytes]]:
@@ -106,28 +108,71 @@ def production_page(request: Request, series_id: uuid.UUID, user: dict = Depends
     return templates.TemplateResponse(request, "production.html", {
         "user": user, "s": s, "can_decide": can_decide, "tracker": overview.tracker(s), "progress": overview.progress(s), "episodes": overview.episode_grid(series_id), "spend": overview.spend(series_id),
         "activity": overview.activity(series_id),
-        "gate": int(s["current_stage"][4:]) if s["status"] == "waiting_gate" and s["current_stage"].startswith("gate") else None,
+        "gate": (parse_gate(s["current_stage"]) or (None, None))[0] if s["status"] == "waiting_gate" else None,
+        "gate_section": (parse_gate(s["current_stage"]) or (None, None))[1] if s["status"] == "waiting_gate" else None,
     })
+
+
+SECTION_LABELS = {"summary": "2a Series summary", "cast": "2b Characters, sets, wardrobe", "script": "2c Beat sheet and scripts"}
+STATE_LABELS = {"done": "approved", "open": "waiting for you", "working": "being written", "pending": "not yet"}
+
+
+def _story_tabs(s: dict, open_section: str | None) -> list[dict]:
+    approved = {r["section"] for r in db.fetch_all("select section from gate_decisions where series_id = %s and gate = 2 and decision = 'approve' and section is not null", (s["id"],))}
+    first_left = next((k for k in STORY_SECTIONS if k not in approved), None)
+    out = []
+    for key in STORY_SECTIONS:
+        state = "done" if key in approved else "open" if key == open_section else "working" if (open_section is None and key == first_left and s["status"] in ("running", "waiting_jobs")) else "pending"
+        out.append({"key": key, "label": SECTION_LABELS[key], "state": state, "state_label": STATE_LABELS[state]})
+    return out
 
 
 @router.get("/productions/{series_id}/review/story", response_class=HTMLResponse)
-def review_story(request: Request, series_id: uuid.UUID, user: dict = Depends(get_current_user)):
-    """Gate 2 review: logline, cast, beat sheet, scripts, wardrobe plan, originality report, placement plan."""
+@router.get("/productions/{series_id}/review/story/{section}", response_class=HTMLResponse)
+def review_story(request: Request, series_id: uuid.UUID, section: str = "", user: dict = Depends(get_current_user)):
+    """Gate 2 review, one page per section: the series summary (2a), characters, sets and wardrobe (2b), beat sheet and scripts (2c)."""
+    from app.config import get_config
+    from app.graphs import common
+    from app.stages import story, story_sections
+    from app import story_edit
+
     s = db.fetch_one("select s.*, u.display_name owner_name from series s join users u on u.id = s.owner_id where s.id = %s", (series_id,))
     if s is None:
         raise HTTPException(404, "Production not found.")
-    bible = db.fetch_one("select content, version from story_bibles where series_id = %s order by version desc limit 1", (series_id,))
-    episodes = db.fetch_all("select number, batch, beat, script from episodes where series_id = %s order by number", (series_id,))
+    parsed = parse_gate(s["current_stage"]) if s["status"] == "waiting_gate" else None
+    open_section = parsed[1] if parsed and parsed[0] == 2 else None
+    section = section or open_section or "script"            # no section in the address: the open one, else the last
+    if section not in STORY_SECTIONS:
+        raise HTTPException(404, "Unknown story section.")
+    can_decide = user["role"] == "admin" or s["owner_id"] == user["id"]
+    tabs = _story_tabs(s, open_section)
+    state = next(t["state"] for t in tabs if t["key"] == section)
+    ctx = {"user": user, "s": s, "section": section, "open_section": open_section, "can_decide": can_decide, "tabs": tabs, "state": state,
+           "editable": open_section == section and can_decide, "working": state == "working", "saved": bool(request.query_params.get("saved")),
+           "runtime": common.runtime_range(s)}
+    if section == "summary":
+        ctx.update(summary=story_sections.current_summary(series_id), episode_range=get_config("episode_count_range"), runtime_bounds=story_edit.runtime_bounds())
+        return templates.TemplateResponse(request, "review_story_summary.html", ctx)
+    if section == "cast":
+        ctx.update(cast=story_sections.cast_snapshot(series_id), times_of_day=story.TIMES_OF_DAY)
+        return templates.TemplateResponse(request, "review_story_cast.html", ctx)
+    view = story.bible_view(series_id)
+    chars = [{"code": c.code, "name": c.name, "speaks": c.speaks} for c in (view.characters if view else [])]
+    sets = [{"code": x.code, "name": x.name} for x in (view.sets if view else [])]
+    lo, hi = ctx["runtime"]
+    episodes = []
+    for e in db.fetch_all("select number, batch, beat, script, beat_edited, script_edited from episodes where series_id = %s order by number", (series_id,)):
+        est = story.estimate_runtime(EpisodeScript.model_validate(e["script"])) if e["script"] else None
+        episodes.append({**e, "estimate": est, "in_range": est is None or lo <= est <= hi})
     wardrobe = db.fetch_all(
         "select c.code character_code, c.name, w.code, w.description, w.scenes from wardrobe_items w join characters c on c.id = w.character_id"
         " where w.series_id = %s order by c.code, w.code", (series_id,))
-    originality = db.fetch_one("select passed, detail from qa_results where series_id = %s and check_name = 'originality' order by created_at desc limit 1", (series_id,))
-    placements = db.fetch_all("select episode_number, kind, description from placements where series_id = %s order by episode_number", (series_id,))
-    can_decide = user["role"] == "admin" or s["owner_id"] == user["id"]
-    return templates.TemplateResponse(request, "review_story.html", {
-        "user": user, "s": s, "bible": bible and bible["content"], "episodes": episodes, "wardrobe": wardrobe, "originality": originality,
-        "placements": placements, "at_gate": s["status"] == "waiting_gate" and s["current_stage"] == "gate2", "can_decide": can_decide,
-    })
+    ctx.update(
+        episodes=episodes, wardrobe=wardrobe, names={c["code"]: c["name"] for c in chars}, set_names={x["code"]: x["name"] for x in sets},
+        data={"episodes": [{"number": e["number"], "beat": e["beat"], "script": e["script"]} for e in episodes], "chars": chars, "sets": sets},
+        originality=db.fetch_one("select passed, detail from qa_results where series_id = %s and check_name = 'originality' order by created_at desc limit 1", (series_id,)),
+        placements=db.fetch_all("select episode_number, kind, description from placements where series_id = %s order by episode_number", (series_id,)))
+    return templates.TemplateResponse(request, "review_story_script.html", ctx)
 
 
 def _media(series_id, key: str | None) -> str | None:
@@ -146,6 +191,22 @@ def _brand_pack(series_id) -> dict | None:
     sheet = brand.get_sheet(series_id)
     return {"brief": b, "sheet": sheet, "assets": [{"label": a["label"], "kind": a["kind"], "view": a["view"], "url": _media(series_id, a["r2_key"])}
                                                     for a in db.fetch_all("select * from brand_assets where series_id = %s order by kind, created_at", (series_id,))]}
+
+
+def _image_choices() -> list[dict]:
+    """The models offered when redoing pictures at the Look gate: the default one first, then Nano Banana Pro."""
+    from app.config import get_config
+    from app.vendors import images
+
+    default = images.model_for("pack")
+    notes = {"gpt_image_flare": "Fast and inexpensive; follows a written correction well.",
+             "nano_banana_pro": "Slower and about seven times the price; the strongest at keeping a face and reading a product label."}
+    keys = [default] + [k for k in images.IMAGE_MODELS if k != default]
+    out = []
+    for i, k in enumerate(keys):
+        price = images.fal_image_cost(k, edit=True, quality=get_config("image_quality"), resolution=get_config("nano_banana_resolution"))
+        out.append({"value": "" if i == 0 else k, "label": images.IMAGE_MODELS[k]["label"] + (" (default)" if i == 0 else ""), "price": price, "note": notes.get(k, "")})
+    return out
 
 
 @router.get("/productions/{series_id}/review/look", response_class=HTMLResponse)
@@ -179,7 +240,7 @@ def review_look(request: Request, series_id: uuid.UUID, user: dict = Depends(get
     can_decide = user["role"] == "admin" or s["owner_id"] == user["id"]
     return templates.TemplateResponse(request, "review_look.html", {
         "user": user, "s": s, "characters": characters, "lineup": lineup and {**lineup, "url": _media(series_id, lineup["r2_key_review"])}, "sets": sets,
-        "brand": _brand_pack(series_id), "skipped_kinds": sorted(images.unsupported_pack_kinds()), "voices_json": json.dumps(voices), "at_gate": s["status"] == "waiting_gate" and s["current_stage"] == "gate3", "can_decide": can_decide,
+        "models": _image_choices(), "brand": _brand_pack(series_id), "skipped_kinds": sorted(images.unsupported_pack_kinds()), "voices_json": json.dumps(voices), "at_gate": s["status"] == "waiting_gate" and s["current_stage"] == "gate3", "can_decide": can_decide,
     })
 
 
@@ -197,6 +258,9 @@ def decide_gate(
     voices: str = Form(""),
     story_text: str = Form(""),
     redo: list[str] = Form(default=[]),
+    image_model: str = Form(""),
+    section: str = Form(""),
+    regen: str = Form(""),
 ):
     target = target or ",".join(redo)          # the review page sends one checkbox per asset to redo
     try:
@@ -206,10 +270,29 @@ def decide_gate(
     except ValueError:
         raise HTTPException(400, "voices must be a JSON object of character code to voice id.") from None
     try:
+        regen_map = json.loads(regen) if regen.strip() else {}
+        if not isinstance(regen_map, dict):
+            raise ValueError
+    except ValueError:
+        raise HTTPException(400, "regen must be a JSON object.") from None
+    try:
         with db.transaction() as conn:
-            decisions.decide_gate(conn, ctx["series"]["id"], ctx["user"]["id"], n, decision, notes, target, voice_map, story_text)
+            decisions.decide_gate(conn, ctx["series"]["id"], ctx["user"]["id"], n, decision, notes, target, voice_map, story_text, image_model, section, regen_map)
     except decisions.DecisionError as exc:
         _fail(exc)
+    return RedirectResponse(f"/productions/{ctx['series']['id']}", status_code=303)
+
+
+@router.post("/productions/{series_id}/retry")
+def retry_production(ctx: dict = Depends(require_decider)):
+    """Retry a failed production from the step that failed (owner or admin). The runner enters the graph at that step."""
+    from app import retry
+
+    try:
+        with db.transaction() as conn:
+            retry.request_retry(conn, ctx["series"]["id"], ctx["user"]["id"])
+    except retry.RetryError as exc:
+        raise HTTPException(exc.status, exc.detail) from exc
     return RedirectResponse(f"/productions/{ctx['series']['id']}", status_code=303)
 
 

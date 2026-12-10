@@ -1,0 +1,28 @@
+<style>
+ .tabs{display:flex;gap:.5rem;flex-wrap:wrap;margin:.5rem 0 1rem}
+ .tabs a{display:grid;padding:.45rem .8rem;border:1px solid var(--line);border-radius:8px;background:var(--card);text-decoration:none;color:var(--ink);min-width:9rem}
+ .tabs a small{color:var(--muted)}
+ .tabs a.on{border-color:var(--accent);background:var(--accent-soft);font-weight:600}
+ .tabs a.done small{color:var(--ok)} .tabs a.open small{color:var(--warn)} .tabs a.working small{color:var(--accent)}
+ .wide{max-width:none !important}
+ fieldset{border:1px solid var(--line);border-radius:8px;margin:0 0 1rem;padding:.75rem 1rem;display:grid;gap:.6rem;background:var(--card)}
+ legend{font-weight:600;padding:0 .4rem}
+ .rowcard{border:1px solid var(--line);border-radius:8px;background:var(--card);padding:.7rem .9rem;margin:.6rem 0;display:grid;gap:.5rem}
+ .rowcard.removed{opacity:.45;text-decoration:line-through}
+ .rowcard.regen{border-color:var(--accent);background:var(--accent-soft)}
+ .rowcard > header{display:flex;gap:.6rem;align-items:center;flex-wrap:wrap}
+ .rowcard > header .sp{flex:1}
+ .grid2{display:grid;grid-template-columns:repeat(auto-fit,minmax(14rem,1fr));gap:.6rem}
+ .grid2 textarea,.rowcard textarea,.rowcard input[type=text],.rowcard input[type=number],.rowcard select{width:100%}
+ .sticky{position:sticky;bottom:0;background:var(--card);border-top:1px solid var(--line);padding:.6rem 0;display:flex;gap:.75rem;align-items:center;flex-wrap:wrap;z-index:3}
+ .chip{display:inline-block;background:#eef;border-radius:10px;padding:0 .45rem;font-size:.75rem;color:#334}
+ .chip.tag{background:var(--warn-soft);color:#7a5200}
+ .line{display:grid;grid-template-columns:11rem 9rem 1fr 9rem auto;gap:.4rem;align-items:center;margin:.25rem 0}
+ .line select,.line input{width:100%}
+ .who{font-weight:600}
+ .scene{border-left:3px solid var(--line);padding-left:.7rem;margin:.6rem 0}
+ .actions{display:flex;gap:.5rem;flex-wrap:wrap;align-items:center}
+ dialog#mdconfirm{border:1px solid var(--line);border-radius:10px;max-width:30rem;padding:1.2rem}
+ dialog#mdconfirm::backdrop{background:rgba(0,0,0,.35)}
+</style>
+<nav class="tabs" aria-label="Story review sections">{% for t in tabs %}<a href="/productions/{{ s.id }}/review/story/{{ t.key }}" class="{{ t.state }}{{ ' on' if t.key == section }}">{{ t.label }}<small>{{ t.state_label }}</small></a>{% endfor %}</nav>

@@ -101,7 +101,7 @@
    <a class="prod {{ 'on' if cur == p.id|string and path == '/productions/' ~ p.id }}" href="/productions/{{ p.id }}" title="{{ p.title or '(untitled)' }}"><span class="dot {{ p.status }}"></span><span class="t">{{ p.title or '(untitled)' }}</span></a>
    {% if cur == p.id|string %}<div class="sub">
     <a href="/productions/{{ p.id }}" class="{{ 'on' if path == '/productions/' ~ p.id }}">Overview</a>
-    <a href="/productions/{{ p.id }}/review/story" class="{{ 'on' if path.endswith('/review/story') }}">Story review</a>
+    <a href="/productions/{{ p.id }}/review/story" class="{{ 'on' if '/review/story' in path }}">Story review</a>
     <a href="/productions/{{ p.id }}/review/look" class="{{ 'on' if path.endswith('/review/look') }}">Look review</a>
     <a href="/productions/{{ p.id }}/review/episodes" class="{{ 'on' if path.endswith('/review/episodes') }}">Episodes review</a>
     <a href="/productions/{{ p.id }}/delivery" class="{{ 'on' if '/delivery' in path }}">Delivery</a></div>{% endif %}
@@ -117,6 +117,8 @@
 <header class="plain-header"><a href="/"><strong>Microdrama</strong></a></header>
 {% endif %}
 <main>{% block body %}{% endblock %}</main>
+<dialog id="mdconfirm" aria-labelledby="mdconfirm-text"><form method="dialog"><p id="mdconfirm-text"></p>
+ <div style="display:flex;gap:.5rem;justify-content:flex-end"><button class="quiet" value="cancel">Cancel</button><button value="ok" id="mdconfirm-ok">Confirm</button></div></form></dialog>
 {% if user %}</div></div>{% endif %}
 <script>
 window.md = (function () {
@@ -249,6 +251,7 @@ window.md = (function () {
         var n = new DOMParser().parseFromString(html, "text/html").getElementById("live");
         if (!n) return;
         if ((n.getAttribute("data-status") !== box.getAttribute("data-status") || n.getAttribute("data-stage") !== box.getAttribute("data-stage")) && !formBusy()) { location.reload(); return; }
+        if (formBusy()) return;                      // someone is typing in a form inside the live region (for example the rename box): leave it alone
         var before = box.querySelector(".overall"), shown = before ? parseFloat(before.getAttribute("data-pct")) : 0;
         box.innerHTML = n.innerHTML; box.setAttribute("data-running", n.getAttribute("data-running"));
         var after = box.querySelector(".overall");     // the job count of a stage grows as its steps are queued; never let the bar slide back
@@ -263,12 +266,33 @@ window.md = (function () {
     setInterval(function () { if (box.getAttribute("data-running") === "1") refresh(); }, 3000);
   }
 
+  // ---- confirmation before anything that locks a section or sends work to a model: <button data-confirm="...">; data-needs-saved refuses while edits are unsaved
+  function confirmThen(text, fn) {
+    var d = document.getElementById("mdconfirm");
+    if (!d || !d.showModal) { if (window.confirm(text)) fn(); return; }
+    document.getElementById("mdconfirm-text").textContent = text;
+    d.returnValue = "";
+    d.onclose = function () { if (d.returnValue === "ok") fn(); };
+    d.showModal();
+  }
+  document.addEventListener("click", function (ev) {
+    var b = ev.target.closest && ev.target.closest("[data-confirm]");
+    if (!b || b.dataset.confirmed) return;
+    ev.preventDefault();
+    if (b.hasAttribute("data-needs-saved") && window.mdDirty) { window.alert("You have changes that are not saved yet. Save them first, then continue."); return; }
+    confirmThen(b.getAttribute("data-confirm"), function () {
+      b.dataset.confirmed = "1";
+      if (b.form && b.form.requestSubmit) b.form.requestSubmit(b); else b.click();
+      setTimeout(function () { delete b.dataset.confirmed; }, 0);
+    });
+  }, true);
+
   document.addEventListener("DOMContentLoaded", function () {
     document.querySelectorAll("form[data-inline]").forEach(enhance);
     document.querySelectorAll("input[type=file][data-preview]").forEach(previews);
     live();
   });
-  return { enhance: enhance, previews: previews, showErrors: showErrors };
+  return { enhance: enhance, previews: previews, showErrors: showErrors, confirmThen: confirmThen };
 })();
 </script>
 {% if user %}<script>

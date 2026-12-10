@@ -19,7 +19,7 @@ from app import db
 from app.config import get_config
 from app.models.story import EpisodeBeat, EpisodeScript, PlotCheck
 from app.stages import story
-from app.text import contains_term, normalize_for_match
+from app.text import contains_term, normalize_for_match, strip_tags
 from app.vendors import images, llm
 
 WINDOW = 8
@@ -30,7 +30,7 @@ Return same_story, nearest_source_id (the id of the closest summary, or null) an
 
 
 def scene_text(scene) -> str:
-    return " ".join([scene.action, *[l.text for l in scene.lines]])
+    return " ".join([scene.action, *[strip_tags(l.text) for l in scene.lines]])
 
 
 def _source_filter(ctx, same_language: bool = True) -> tuple[str, list]:
@@ -48,7 +48,7 @@ def check_blocklist(terms: list[str], scripts: dict[int, EpisodeScript], beats: 
     scene_hits: dict = {}
     for ep, sc in scripts.items():
         for scene in sc.scenes:
-            text = normalize_for_match(" . ".join([scene.action, *[l.text for l in scene.lines], *( [sc.hook_action] if scene.index == sc.scenes[0].index else []),
+            text = normalize_for_match(" . ".join([scene.action, *[strip_tags(l.text) for l in scene.lines], *( [sc.hook_action] if scene.index == sc.scenes[0].index else []),
                                                    *( [sc.cliffhanger_action] if scene.index == sc.scenes[-1].index else [])]))
             hit = sorted(t for t in terms if contains_term(text, t))
             if hit:

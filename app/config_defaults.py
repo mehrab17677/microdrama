@@ -16,7 +16,7 @@ CONFIG_DEFAULTS: dict[str, tuple[object, str]] = {
             "vision_qa_strong": "anthropic:claude-sonnet-5-5",
             "product_sheet": "anthropic:claude-sonnet-5-5",    # reads the real product photos once; its own role so a demo can run it live without making the shot judges live
             "rule_writer": "anthropic:claude-sonnet-5-5",
-            "copy": "openai:gpt-6-luna",
+            "copy": "anthropic:claude-haiku-5-5",     # line tags, emotion groups, feedback sorting, marketing text: no OpenAI account needed
         },
         "Role -> model string (guide 6.1)",
     ),
@@ -43,17 +43,29 @@ CONFIG_DEFAULTS: dict[str, tuple[object, str]] = {
             "sfx_per_minute": 0.12,
             "stt_per_hour": 0.20,
             "video": {
-                "seedance_1_5_pro": {"per_m_tokens_audio": 2.40, "per_m_tokens_silent": 1.20},
                 "kling_v3_pro": {"per_s_audio": 0.168, "per_s_silent": 0.112},
                 "kling_avatar_v2_pro": {"per_audio_s": 0.115},
                 "kling_lipsync": {"per_s": 0.014, "step_s": 5},
                 "latentsync": {"flat": 0.20, "flat_up_to_s": 40, "per_s_over": 0.005},
                 "seedance_2_0_ref": {"per_s": {"720p": 0.3024, "1080p": 0.682}, "resolution": "1080p"},
+                "seedance_2_0_i2v": {"per_s": {"720p": 0.3024, "1080p": 0.682}, "resolution": "1080p"},   # fallback for tiers A, B2, C; the 1080p price is the family rate (fal shows 720p on the page): UNVERIFIED
+                # Higgsfield (self-serve list prices per output second, from its estimate endpoint, 23 Nov 2026). hf_kling_v3_pro with sound is the pricing page's figure: UNVERIFIED by an invoice.
+                "hf_kling_v4": {"per_s": {"720p": 0.1257, "1080p": 0.1879}, "resolution": "1080p", "draft_resolution": "720p"},
+                "hf_kling_v3_pro": {"per_s_audio": 0.1443, "per_s_silent": 0.0962},     # 1080p
+                "hf_kling_v3_std": {"per_s_audio": 0.1071, "per_s_silent": 0.0714},     # 720p, the pilot draft
+                "hf_seedance_2_0_i2v": {"per_s": {"480p": 0.0804, "720p": 0.1735, "1080p": 0.4293}, "resolution": "1080p", "draft_resolution": "720p"},
+                "hf_seedance_2_0_ref": {"per_s": {"480p": 0.0804, "720p": 0.1735, "1080p": 0.4293}, "resolution": "1080p", "draft_resolution": "1080p"},   # no input video; brand shots are never drafts
             },
         },
         "Prices used for estimates and cost_log (guide 6.1-6.4, with verified changes)",
     ),
-    "vendor_concurrency": ({"fal": 8, "elevenlabs": 4, "openai": 4, "anthropic": 6, "local": 2}, "Max running+submitted jobs per vendor"),
+    "vendor_concurrency": ({"fal": 8, "higgsfield": 6, "elevenlabs": 4, "openai": 4, "anthropic": 6, "local": 2},
+                           "Max running+submitted jobs per vendor. Higgsfield queues extra requests itself; its own limit is 2 for a new account, 10 once $25 of credit was added in the last 28 days, 20 at $100"),
+    "video_vendors": ({"kling_v4": "higgsfield", "kling_v3_pro": "higgsfield", "seedance_2_0_i2v": "higgsfield", "seedance_2_0_ref": "higgsfield"},
+                      "Which vendor renders each video model: higgsfield or fal. The avatar (B1) and both lip-sync engines are fal only. Set a model to fal to move it back"),
+    "video_failover": (True, "If Higgsfield has no credit, rejects the key or is down when a clip is submitted, render the clip on fal instead (Kling 4.0 becomes Kling V3 Pro there)"),
+    "pilot_quality": ("draft", "draft: pilot clips render at lower quality (720p) for the Gate 4 approval, then the pilot is rendered again at full quality after approval; final: pilot at full quality"),
+    "pilot_draft_resolution": ("720p", "Resolution of a draft clip (Kling 4.0 and Seedance 2.0). Lip-sync needs at least 720 px on both sides, so do not go lower than 720p"),
     "max_attempts": (3, "Attempts per failed work item"),
     "lipsync_fallback": ("latentsync", "Lip-sync engine for the first redo and after Kling refuses a clip: latentsync, or none to keep Kling only"),
     "timing": ({"pad_head": 0.25, "pad_tail": 0.35, "line_gap": 0.30}, "Seconds"),
@@ -72,7 +84,16 @@ CONFIG_DEFAULTS: dict[str, tuple[object, str]] = {
         "Initial values; calibrate on the pilot",
     ),
     "originality_cosine_max": (0.90, "Scene similarity limit"),
-    "image_quality": ("medium", "auto|low|medium|high|xhigh|max"),
+    "image_quality": ("medium", "auto|low|medium|high|xhigh|max (GPT Image models)"),
+    "master_image_quality": ("high", "Quality for master (prime) portraits: they set every later image's identity, and there are only a few"),
+    "image_provider": ("fal", "Where GPT Image requests go: fal or openai (Nano Banana Pro is fal only)"),
+    "embedding_provider": ("fal", "Where embeddings are made: fal (OpenRouter route, text-embedding-3-small) or openai"),
+    "image_models": ({"default": "gpt_image_flare", "brand_keyframe": "nano_banana_pro"},
+                     "Image model per purpose (master, pack, plate, keyframe, brand_keyframe, else default): gpt_image_flare or nano_banana_pro. Ad-placement shot keyframes use Nano Banana Pro"),
+    "nano_banana_resolution": ("2K", "Nano Banana Pro output tier: 1K, 2K or 4K (4K costs double); the result is scaled to 1080x1920"),
+    # fal image prices in USD per image (fal pricing pages, Nov 2026). GPT Image 2.5 Flare edit/text at 1024x1536; 1152x2048 is a little larger and may cost slightly more.
+    "image_prices": ({"gpt_image_flare": {"edit": {"low": 0.0131, "medium": 0.0186, "high": 0.0495}, "text": {"low": 0.0048, "medium": 0.0104, "high": 0.0413}},
+                      "nano_banana_pro": {"1K": 0.15, "2K": 0.15, "4K": 0.30}}, "fal image prices per image; UNVERIFIED against an invoice"),
     # VERIFIED-CHANGE: OpenAI requires both sides to be multiples of 16, so 1080x1920 is invalid.
     # Modes: native_1080x1920 | scale_1152x2048 | crop_1024x1536
     "image_size_mode": ("scale_1152x2048", "Generate 1152x2048 (exact 9:16) and Lanczos-scale to 1080x1920"),
@@ -88,6 +109,42 @@ CONFIG_DEFAULTS: dict[str, tuple[object, str]] = {
     "pilot_rework_rounds": (1, "Gate 4 feedback rounds allowed"),
     "raw_retention_days": (30, "Retention for raw and failed clips"),
     "shot_count_range": ([8, 12], "Shots per episode (guide 9.6)"),
+    "speech_elements": (
+        {
+            "enabled": False,                      # OFF until a real voice test shows the tags are performed, not read aloud (docs/SPEECH_ELEMENTS.md)
+            "max_tags_per_line": 2,
+            "max_per_100_words": 6,
+            # category -> tag -> extra seconds the performance takes on top of the words (used by the runtime estimate)
+            "tags": {
+                "reactions": {"sighs": 0.7, "exhales": 0.6, "gasps": 0.5, "clears throat": 0.6, "swallows": 0.4, "gulps": 0.4, "laughs": 0.8, "giggles": 0.7, "snorts": 0.4,
+                              "crying": 1.0, "wheezing": 0.8, "inhales": 0.5, "sniffs": 0.4, "chuckles": 0.6, "sobbing": 1.0, "yawns": 0.8, "groans": 0.7},
+                "pacing": {"pause": 0.5, "short pause": 0.3, "long pause": 0.9, "rushed": 0.0, "drawn out": 0.2},
+                "manner": {"whispers": 0.0, "whispering": 0.0, "shouts": 0.0, "shouting": 0.0, "softly": 0.0, "quietly": 0.0, "muttering": 0.0, "voice breaking": 0.2,
+                           "trembling voice": 0.2, "flat": 0.0},
+                "emotion": {"sarcastic": 0.0, "curious": 0.0, "excited": 0.0, "worried": 0.0, "nervous": 0.0, "dismissive": 0.0, "sympathetic": 0.0, "reassuring": 0.0,
+                            "frustrated": 0.0, "warmly": 0.0, "mischievously": 0.0, "delighted": 0.0},
+            },
+            # tags that ElevenLabs does not document for v3: left out until a voice test shows they work (remove from this list to allow them)
+            "disabled": ["inhales", "sniffs", "chuckles", "sobbing", "yawns", "groans", "short pause", "long pause", "softly", "quietly", "muttering", "voice breaking",
+                         "trembling voice", "flat", "nervous"],
+            "gap_seconds": {"short": 0.6, "medium": 1.0, "long": 1.6},          # silence before a line; `none` is timing.line_gap
+            "punctuation_seconds": {"...": 0.3, "…": 0.3, "—": 0.15, "--": 0.15},
+        },
+        "Natural speech elements in scripts (sighs, pauses, hesitations): canonical tags, limits, extra seconds each adds, and the silence between lines. Off by default",
+    ),
+    "speech_dialects": (
+        {
+            "eleven_v3": {"mode": "bracket"},      # ElevenLabs reads [tags] as performance direction
+            "eleven_v4": {"mode": "bracket"},
+            "local": {"mode": "strip"},            # the test-only open-source voice has no emotion control: tags are removed
+            # open-source expressive models for tests (English only); a tag with no entry is dropped, a pause becomes an ellipsis
+            "dia": {"mode": "map", "map": {"sighs": "(sighs)", "laughs": "(laughs)", "chuckles": "(chuckles)", "clears throat": "(clears throat)", "gasps": "(gasps)", "coughs": "(coughs)"}},
+            "bark": {"mode": "map", "map": {"sighs": "[sighs]", "laughs": "[laughs]", "giggles": "[laughs]", "chuckles": "[laughs]", "gasps": "[gasps]", "clears throat": "[clears throat]"}},
+            "orpheus": {"mode": "map", "map": {"sighs": "<sigh>", "laughs": "<laugh>", "chuckles": "<chuckle>", "gasps": "<gasp>", "groans": "<groan>", "yawns": "<yawn>", "sniffs": "<sniffle>"}},
+        },
+        "How each voice model wants the canonical speech tags written: bracket (as written), strip (removed) or map (the model's own marks)",
+    ),
+    "runtime_bounds": ([45, 150], "Shortest and longest episode runtime in seconds that the summary review accepts for a series' runtime range (default 75 to 90 s)"),
     "episode_count_range": ([45, 50], "Episodes per series (guide 9.4). Tests lower the minimum to keep runs fast"),
     # DRY_RUN fixtures only: how big the fake productions are
     "dryrun_episode_count": (45, "Episodes in a dry-run story bible (guide: 45 to 50)"),

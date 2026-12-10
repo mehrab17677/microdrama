@@ -19,7 +19,7 @@ from app.vendors import images
 
 SPEAKING_TYPES = ("speaking_closeup", "speaking_wider", "hero")
 SHOT_TYPES = ("non_speaking", "speaking_closeup", "speaking_wider", "hero", "static_insert")
-LIKELY_MODEL_KEY = "seedance_1_5_pro"   # tiers A and B2, the most common ones, decide which setups to leave out
+LIKELY_MODEL_KEYS = ["kling_v4", "kling_v3_pro"]   # tier A (Kling 4.0) and tiers B2 and C (Kling V3 Pro), the most common ones, decide which setups to leave out
 SETUP_LIMIT = 30
 
 SHOT_INSTRUCTIONS = """You are the Lead Director of a vertical micro-drama (9:16, 75 to 90 seconds per episode).
@@ -65,13 +65,13 @@ def outfit_codes(sid) -> dict[str, set[str]]:
 
 
 def retrieve_setups(sid, query: str) -> tuple[list[dict], dict | None]:
-    """The 30 camera setups nearest to the genre and scene text, leaving out any that avoid the likely model."""
+    """The 30 camera setups nearest to the genre and scene text, leaving out any that avoid one of the likely models."""
     s = common.get_series(sid)
     (vec,), usage = images.embed([query])
     rows = db.fetch_all(
         "select name, shot_size, angle, movement, composition, best_for from camera_setups"
-        " where embedding is not null and not (%s = any(avoid_models)) and (genre_id is null or genre_id = %s)"
-        " order by embedding <=> %s::vector limit %s", (LIKELY_MODEL_KEY, s["genre_id"], db.to_vector(vec), SETUP_LIMIT))
+        " where embedding is not null and not (avoid_models && %s::text[]) and (genre_id is null or genre_id = %s)"
+        " order by embedding <=> %s::vector limit %s", (LIKELY_MODEL_KEYS, s["genre_id"], db.to_vector(vec), SETUP_LIMIT))
     return rows, usage
 
 
@@ -347,7 +347,7 @@ def request_kind(tier: str, has_lines: bool, fallback_used: bool = False) -> str
     tier = method_tier(tier, fallback_used, 1 if has_lines else 0)
     if tier == "B1":
         return "closeup"
-    if has_lines and tier in ("B2", "C"):
+    if has_lines and tier in ("B2", "C", "S"):
         return "speaking"
     return "silent"
 
@@ -381,7 +381,14 @@ def request_material(sid, shot: dict, model_key: str, rules: list[dict]) -> str:
         f"Camera setup: {camera_text(shot, model_key)}",
         ("Line(s) spoken:\n" + "\n".join(lines)) if lines else "",
         ("Rules learned from earlier failures:\n" + "\n".join(f"- {r['rule_text']}" for r in rules)) if rules else "",
+        feedback_line(spec),
     ] if x)
+
+
+def feedback_line(spec: dict) -> str:
+    """A reviewer's note on this shot from the finished episode (Gate 4 or 5 feedback): the writer applies it when it rewrites the shot's request."""
+    note = (spec or {}).get("feedback_note")
+    return f"Reviewer feedback on the previous version of this shot (apply it): {note}" if note else ""
 
 
 def fixture_request(shot: dict, model_key: str) -> "ShotRequest":

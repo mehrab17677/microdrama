@@ -5,6 +5,7 @@ import re
 import unicodedata
 
 _BENGALI = re.compile(r"[ঀ-৿]")
+TAG_RE = re.compile(r"\[([^\[\]]{1,40})\]")      # a speech tag such as [sighs] or [short pause]
 _LATIN = re.compile(r"[A-Za-z]")
 
 def _keep(ch: str) -> str:
@@ -27,6 +28,27 @@ def normalize_for_match(text: str) -> str:
 
 def word_count(text: str) -> int:
     return len(text.split())
+
+
+def strip_tags(text: str) -> str:
+    """The spoken words of a performed line: every [tag] removed, spaces tidied. What captions, word counts and checks read."""
+    return " ".join(TAG_RE.sub(" ", text or "").split())
+
+
+def tags_in(text: str) -> list[str]:
+    """The tags of a performed line, lower-cased, in order."""
+    return [m.group(1).strip().lower() for m in TAG_RE.finditer(text or "")]
+
+
+def replace_outside_tags(text: str, fn) -> str:
+    """Apply fn to the words of a performed line but never inside a [tag] (a pronunciation respelling must not rewrite a tag)."""
+    out, last = [], 0
+    for m in TAG_RE.finditer(text):
+        out.append(fn(text[last:m.start()]))
+        out.append(m.group(0))
+        last = m.end()
+    out.append(fn(text[last:]))
+    return "".join(out)
 
 
 def detect_language(text: str) -> str:

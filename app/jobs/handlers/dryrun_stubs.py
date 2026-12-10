@@ -18,6 +18,7 @@ from app.graphs import common, work
 from app.media import ffmpeg, requests as media_requests
 from app.media.routing import needs_lipsync, tier_for
 from app.qa import face
+from app.stages import look
 from app.vendors import eleven, falmedia, fixtures, storage
 
 LINES_PER_EPISODE = 15      # five speaking shots of three lines each
@@ -67,8 +68,9 @@ def llm_bible(job):
         version = conn.execute("select coalesce(max(version), 0) + 1 v from story_bibles where series_id = %s", (sid,)).fetchone()["v"]
         conn.execute("insert into story_bibles (series_id, version, content, series_summary) values (%s, %s, %s, %s)", (sid, version, Jsonb(content), content["series_summary"]))
         for c in chars:
-            conn.execute("insert into characters (series_id, code, name, role, is_lead, visual_description) values (%s, %s, %s, %s, %s, %s)",
-                         (sid, c["code"], c["name"], c["role"], c["is_lead"], c["visual_description"]))
+            conn.execute("insert into characters (series_id, code, name, role, is_lead, visual_description, age, personality, speaks, slot_role)"
+                         " values (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
+                         (sid, c["code"], c["name"], c["role"], c["is_lead"], c["visual_description"], c["age"], c["personality"], c["speaks"], c["slot_role"]))
         for s in sets:
             for tod in s["times_of_day"]:
                 conn.execute("insert into sets (series_id, code, name, description, time_of_day) values (%s, %s, %s, %s, %s)", (sid, s["code"], s["name"], s["description"], tod))
@@ -151,7 +153,7 @@ def llm_trait_sheet(job):
 def llm_voice_profile(job):
     series = common.get_series(job["series_id"])
     profile = {"voice_gender": "female", "voice_age": "adult", "pitch": "low", "pace": "measured", "accent": "Bangladeshi" if series["language"] == "bn" else "neutral",
-               "texture": "warm", "energy": "restrained", "speech_habits": "pauses before hard truths", "design_prompt": "A calm adult woman with a warm, low, measured voice."}
+               "texture": "warm", "energy": "restrained", "speech_habits": "pauses before hard truths", "design_prompt": look.example_design_prompt(series["language"])}
     db.execute("update characters set voice_profile = %s where id = %s", (Jsonb(profile), job["request"]["character_id"]))
     return {}
 

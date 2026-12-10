@@ -12,6 +12,7 @@ from app.web.routes import library as library_routes
 from app.web.routes import media as media_routes
 from app.web.routes import pages as pages_routes
 from app.web.routes import productions as production_routes
+from app.web.routes import story_review as story_review_routes
 from app.web.routes import team as team_routes
 from app.web.routes import webhooks as webhook_routes
 from app.web.templating import templates
@@ -33,6 +34,7 @@ app.include_router(team_routes.router)
 app.include_router(library_routes.router)
 app.include_router(media_routes.router)
 app.include_router(production_routes.router)
+app.include_router(story_review_routes.router)
 app.include_router(pages_routes.router)
 app.include_router(webhook_routes.router)
 app.router.on_startup.append(lambda: __import__("app.logging_setup", fromlist=["setup"]).setup())   # JSON logs; not run by the test client

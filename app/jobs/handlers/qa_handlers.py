@@ -10,6 +10,7 @@ from psycopg.types.json import Jsonb
 
 from app import db
 from app.config import dry_run, get_config
+from app.graphs import common
 from app.jobs.handlers import look_handlers
 from app.media import ffmpeg
 from app.media.routing import needs_lipsync
@@ -135,7 +136,7 @@ def qa_episode(job: dict) -> dict:
     th = get_config("qa_thresholds")
     shots = db.fetch_all("select s.id, s.idx, s.spec, s.planned_duration, s.line_ids from shots s where s.episode_id = %s order by s.idx", (ep["id"],))
     rows: list[tuple] = []   # (check, passed, score, detail)
-    ok, total, detail = episode_qa.runtime_check([float(s["planned_duration"]) for s in shots])
+    ok, total, detail = episode_qa.runtime_check([float(s["planned_duration"]) for s in shots], common.runtime_range(common.get_series(sid)))
     rows.append(("runtime", ok, total, detail))
     rows.append(("hook", *episode_qa.hook_check(shots[0]["spec"], float(shots[0]["planned_duration"]), th["hook_max_seconds"])))
     rows.append(("cliffhanger", *episode_qa.cliffhanger_check(shots[-1]["spec"])))

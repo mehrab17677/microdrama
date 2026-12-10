@@ -119,7 +119,7 @@ The last row matters: two different people can score about as high as the keyfra
 - **Retries show the model what went wrong.** A failed attempt's error is stored on the job; the next attempt's prompt lists it ("Your previous attempt was rejected for these problems"). Gate 2 reviewer notes are added too.
 - **Ranges are config:** `episode_count_range` [45, 50]; tests lower the minimum to keep runs fast.
 - **Originality** (`app/stages/originality.py`): blocklist (every script line, action and beat); wording (8 identical words in a row, whole corpus streamed once, same language); similarity (nearest chunk by cosine, over `originality_cosine_max`, same language, pinned lore version, own story included); plot (the model, any language, top five sources). Failing episodes get ONE rewrite inside the originality job; `same_story` is only reported. The report is a `qa_results` row (`check_name = 'originality'`) shown on the review page.
-- **Gate 2 page:** `GET /productions/{id}/review/story` (logline, cast, sets, beat sheet, scripts, wardrobe, originality, placement plan; approve and reject with a redo target for deciders at the gate).
+- **Gate 2 pages:** `GET /productions/{id}/review/story/{summary,cast,script}` (three sections, each with hand edits and regeneration from feedback; see docs/STORY_GATES.md).
 - **Open-source embeddings for tests** (`EMBEDDING_BACKEND=local`): all-MiniLM-L6-v2, 384 numbers zero-padded to 1536 (padding keeps cosine similarity). English only; vectors must not be mixed with OpenAI ones in one database. Tests clear it.
 
 ## Real story-stage run (17 Nov 2026, Claude Sonnet 5.5, Bangla, `scripts/smoke_story.py`)
@@ -165,7 +165,7 @@ Whole stage about 3 minutes and $0.015 for this slice. With the real image and v
 - Intake rejects `bn` when `VOICE_BACKEND=local`.
 
 ## Phase 8 decisions (build one episode)
-- Shot list: role `director`, schemas in `app/models/shots.py` (`est_seconds` added per guide 10). The 30 nearest camera setups are retrieved by embedding and exclude any that avoid `seedance_1_5_pro` (the likely tier A/B2 model). New setups are inserted once, with an embedding, origin series and genre. `emotion_group` is added to the stored spec from the speaker's `characters.emotion_groups` map (falls back to `calm`) so the keyframe cache key and the expression reference can use it.
+- Shot list: role `director`, schemas in `app/models/shots.py` (`est_seconds` added per guide 10). The 30 nearest camera setups are retrieved by embedding and exclude any that avoid `kling_v3_pro` (the likely tier A/B2 model). New setups are inserted once, with an embedding, origin series and genre. `emotion_group` is added to the stored spec from the speaker's `characters.emotion_groups` map (falls back to `calm`) so the keyframe cache key and the expression reference can use it.
 - Wardrobe check: a shot's outfit must exist for that character and, where the wardrobe plan covers (episode, scene) for them, must equal the planned outfit.
 - Keyframe references: master portrait, the outfit image, the speaker's expression image for the emotion group, the set plate. A kind that does not exist (sheets skipped by a limited image backend) is left out, so the master portrait alone is enough. The face pre-check (`keyframe_face`, threshold = `face_match_min` 0.36) is recorded as a precheck row; it only fails the job when the image backend can hold an identity (not `local_sd`). A shot with no detectable face passes with `{no_face: true}`. One internal retry, then PermanentError (the graph retries as a new attempt).
 - Shot request: role `compiler`; the prompt rules are checked in code (ending phrases, line text present, no character names or codes, no brand name, no on-screen-text words, one sentence for B1, at most 1,500 characters). Spoken line text is exempt from the name check. The ids of the learned rules used are returned in the job result as `rules_used` for Phase 9 to credit.
@@ -208,7 +208,7 @@ the checks and the limits are in `docs/AD_PLACEMENT.md`. Decisions worth recordi
 - **Model:** brand shots use `bytedance/seedance-2.0/reference-to-video` on fal (schema read from fal's page: `prompt`, `image_urls` up to 9 with `@Image1` tags, `resolution` 480p/720p/1080p/4k,
   `duration` 4 to 15 s, `aspect_ratio`, `generate_audio`, `bitrate_mode`, output `video.url` and `seed`). We send the keyframe plus the real product photos and logo (3 to 5 images, the
   range the prompt guides recommend), 1080p, 9:16, high bitrate. Price in `price_book.video.seedance_2_0_ref`: $0.3024/s at 720p and $0.682/s at 1080p (fal, Nov 2026), so a 5 s brand shot is about
-  $3.40 per attempt. Repeated redraws can pass the 125% budget hold; that is expected and the owner approves more. Seedance 1.5 Pro stays the model for ordinary shots.
+  $3.40 per attempt. Repeated redraws can pass the 125% budget hold; that is expected and the owner approves more. Kling V3 Pro is the model for ordinary shots (Seedance 1.5 Pro, used before, was removed from fal).
 - **No fallback model for brand shots** (a different model is a different, unapproved look): the ladder is redraw the keyframe and the clip three times with stricter motion each time, then `needs_human`.
 - **Checks:** `brand_fidelity` (shot level, role `vision_qa_strong`, decision and label comparison in code: label lines must match the printed text at 85% similarity per line and 75% of the lines),
   the same check on the keyframe before it is used, and `qa_brand` at episode level (`placement_count`, `exposure` against the brief's minimum seconds, `exclusions`, `claims`).
@@ -225,3 +225,57 @@ the checks and the limits are in `docs/AD_PLACEMENT.md`. Decisions worth recordi
 - **Retention** (`python -m scripts.retention [--dry-run]`, a daily `retention` service in docker-compose): deletes `raw_aN.mp4` and `synced_aN.mp4` clips older than `raw_retention_days` (30) in productions that have ended (done, discarded, failed). It never deletes a clip a shot uses as its final clip, finished episodes, subtitles, audio, keyframes, brand assets, the master or anything in a running production. Storage gained `list_objects` and `delete`.
 - **Structured logs** (`app/logging_setup.py`): one JSON object per line (ts, level, logger, message, series_id, job_id, kind, vendor, duration_ms), set up in the worker, poller, runner and web processes. Fields named like headers or keys are dropped, and bearer tokens, API keys (including fal's `id:secret`), cookies and presigned-URL signatures are scrubbed from messages and exceptions. httpx, urllib3 and botocore are held at WARNING because their lines carry headers and signed URLs.
 - **Crash safety:** a worker killed with SIGKILL mid-job leaves its job `running`; the poller requeues it after the stale limit (15 minutes) and a healthy worker finishes it; the finished wait group then produces exactly one resume. Three dry-run productions run together to done with no shared files, jobs or costs.
+
+
+## Images and embeddings moved to fal (Nov 2026)
+Read from fal's pages on 20 to 22 Nov 2026 (no key or credit was available to call them). Full summary and prices: `docs/IMAGE_MODELS.md`.
+- **GPT Image 2.5 Flare on fal:** `openai/gpt-image-2.5/flare/edit` (`image_urls`, up to 16) and `.../text-to-image`. Inputs: `prompt`, `image_size` (preset, or an object `{width, height}`: both multiples of 16, long edge at most 3840, ratio at most 3:1, 655,360 to 8,294,400 pixels), `quality` (auto, low, medium, high, xhigh, max; default high), `num_images`, `output_format`, `background`, `enable_safety_checker`. Output: `images[].url, width, height`. Prices (1024×1536 edit): low $0.0131, medium $0.0186, high $0.0495; text-only is cheaper.
+- **Nano Banana Pro on fal:** `fal-ai/nano-banana-pro/edit` (`image_urls`; total references including `context` images limited to 14) and `fal-ai/nano-banana-pro`. Inputs: `prompt`, `aspect_ratio` (includes `9:16`), `resolution` (1K, 2K, 4K), `output_format`, `num_images`, `safety_tolerance` (1 strict to 6 loose, default 4), `limit_generations`, `thinking_level` (high only). $0.15 per image; 4K is charged double. Output size at 2K for 9:16 is not published: record it from the first call.
+- **Embeddings on fal:** `openrouter/router/openai/v1/embeddings`, an OpenAI-format pass-through to OpenRouter (request body `{model, input}`; response `data[].embedding`, `usage` replaced by fal's accounting incl. `cost`). Model string used: `openai/text-embedding-3-small`. fal's schema for it is untyped, so field behaviour follows OpenRouter's docs; batch and rate limits are not documented on fal's page (the client sends 64 texts per request).
+- **Client:** `fal_client.subscribe(endpoint, arguments=..., interval=2.0, client_timeout=300)` (blocking; image jobs run inside a worker, so no webhook is used). References are sent as JPEG data URIs scaled to 1600 px on the long edge.
+- **Unverified until a real call:** quality of identity and label text per model, content-check behaviour on real faces and logos, Nano Banana Pro's 2K portrait size, fal's embedding limits.
+
+
+## fal endpoint check, 22 Nov 2026 (what the app calls, and whether fal still serves it)
+Read from each model's page on fal (no key or credit was available to call them). **Seedance 1.5 Pro was removed from fal on 11 Nov 2026** ("API requests are no longer supported"); the app no longer uses it.
+
+| Used for | Endpoint | Status | Price on fal |
+|---|---|---|---|
+| Tiers A, B2, C (main) | `fal-ai/kling-video/v3/pro/image-to-video` | active | $0.112 per second silent, $0.168 with audio |
+| Tier B1 (close-up speaker) | `fal-ai/kling-video/ai-avatar/v2/pro` | active | $0.115 per second of audio |
+| Lip-sync (main) | `fal-ai/kling-video/lipsync/audio-to-video` | active (video 2 to 10 s, 720 to 1920 px) | $0.014 per second, in 5-second steps |
+| Lip-sync (fallback) | `fal-ai/latentsync` | active | $0.20 up to 40 s |
+| Fallback for A, B2, C | `bytedance/seedance-2.0/image-to-video` | active | $0.682 per second at 1080p (page also shows $0.3024 at 720p; fast tier `.../fast/image-to-video` $0.2419 at 720p) |
+| Brand shots | `bytedance/seedance-2.0/reference-to-video` | active (up to 9 images, 4 to 15 s) | $0.682 per second at 1080p |
+| Images | `openai/gpt-image-2.5/flare/edit` and `/text-to-image` | active | see `docs/IMAGE_MODELS.md` |
+| Images | `fal-ai/nano-banana-pro/edit` and `fal-ai/nano-banana-pro` | active | $0.15 |
+| Embeddings | `openrouter/router/openai/v1/embeddings` | active | per token |
+Replaced: `fal-ai/bytedance/seedance/v1.5/pro/image-to-video` (removed). Seedance 2.5 exists but only at 480p and 720p, so it cannot make the 1080-wide clips the app requires.
+
+- **Kling V3 Pro request:** `prompt`, `start_image_url`, `duration` as a string "3" to "15", `generate_audio`, optional `end_image_url`, `negative_prompt`, `cfg_scale`, `multi_prompt`, `elements`. There is no `camera_fixed`, `aspect_ratio` or `resolution` (the output follows the start frame): the app says "The camera does not move." in the prompt instead. Native audio supports Chinese and English only; the app uses it only for shots with no speech. The page does not state the output resolution or frame rate: record them from the first clip (`smoke_vendors.py --steps kling`). Stop and ask if it is under 1080 px wide.
+- **Seedance 2.0 image-to-video request:** `prompt`, `image_url`, `resolution` (480p, 720p, 1080p), `duration` ("auto" or "4" to "15"), `aspect_ratio` (includes 9:16), `generate_audio`, `seed`, `end_image_url`. Audio is included in the price whether or not it is generated.
+- **Routing now:** A and C use Kling V3 with audio on only when nobody speaks; B2 and C shots that speak are Kling V3 without audio, then lip-sync; after two failed attempts A, B2 and C use method S (Seedance 2.0 at 1080p, then lip-sync when they speak); B1's fallback is a silent Kling clip plus lip-sync.
+
+## Higgsfield (video), 23 Nov 2026
+
+Read from docs.higgsfield.ai and open.higgsfield.ai, and checked with Higgsfield's free `POST /estimate/{model_id}` on all 104 model ids in the catalog (every id exists; 91 return a price, the other 13
+return HTTP 400 for a missing required field of my minimal test body). Full reference and settings: `docs/HIGGSFIELD.md`.
+
+- **Auth and flow:** `Authorization: Key KEY_ID:KEY_SECRET`; `POST https://api.higgsfield.ai/{model_id}` returns `request_id`, `status_url`, `cancel_url`; poll `GET /requests/{id}/status` until `completed`, `failed`, `nsfw` or `canceled`; the output is `video.url`. An `Idempotency-Key` header makes a retried submit safe. Failed and `nsfw` requests are not charged. Outputs are kept 7 days.
+- **Inputs:** public https URLs only (data URIs and `asset://` are rejected). `POST /files/generate-upload-url` gives a presigned upload (jpeg, png, webp, gif, wav, mp4).
+- **Empty balance:** HTTP 403 `{"detail": "not_enough_credits"}` (seen on the unfunded account). Queue full: 429 `account_queue_full` with `Retry-After`; nothing is charged.
+- **Concurrency:** 2 for a new account, 10 at $25 added in the last 28 days, 20 at $100, 40 at $1,000 (pricing page; the landing page's "20 per key" is not what the pricing page says).
+- **Kling 4.0 image-to-video** (`kling-video/v4.0/image-to-video`): `image_url` (required first frame), `prompt`, `image_urls` (up to 8 middle frames), `end_image_url`, `duration` 3 to 30, `resolution` 720p or 1080p. No `aspect_ratio` and no sound field.
+- **Kling 3.0 Pro image-to-video:** `image_url`, `prompt` (2,500 characters at most), `duration` 3 to 15, `sound` on or off (default on), `last_image_url`, `cfg_scale`, `multi_shots` and `multi_prompt` (1 to 6 shots), `elements`. No `aspect_ratio` or `resolution`.
+- **Seedance 2.0:** image-to-video takes `image_url`, `prompt`, `duration` 4 to 15, `resolution` 480p to 4k, `generate_audio`, `end_image_url` (no seed). Reference-to-video takes `image_urls` (up to 9), `audio_urls` (up to 3), `video_urls`, `aspect_ratio`, the same resolutions and duration.
+- **Not offered:** Kling Avatar, Kling LipSync, LatentSync, Nano Banana Pro, standalone GPT Image (it exists as Marketing Studio Image 2.5 Flare, `marketing-studio/image/flare`, up to 16 references, not wired in), embeddings, any voice or audio model.
+- **Soul and Soul ID** (not used): Soul ID locks one person's face, trained from 1 to 100 images ($2.50), per model family; Soul 2 takes one Soul ID and at most one reference image per call.
+- Prices (estimate endpoint, USD per output second): Kling 4.0 0.1257 (720p) and 0.1879 (1080p); Kling 3.0 Pro 0.0962 (1080p, sound off); Kling 3.0 Standard 0.0714 (720p); Seedance 2.0 0.0804, 0.1735, 0.4293 (480p, 720p, 1080p).
+
+
+## ElevenLabs speech tags (read 9 Dec 2026, docs and blog; nothing here was run against the real API)
+
+- Eleven v3 and v4 **do not support SSML `<break>`**. Pauses come from ellipses, dashes, line breaks and the `[pause]` tag; too many break tags in one generation make the voice speed up or add artefacts.
+- Audio tags are inline `[square brackets]` read as performance direction: `[laughs]`, `[laughs harder]`, `[starts laughing]`, `[wheezing]`, `[whispers]`, `[sighs]`, `[exhales]`, `[sarcastic]`, `[curious]`, `[excited]`, `[crying]`, `[snorts]`, `[mischievously]`, `[swallows]`, `[gulps]`, `[frustrated sigh]`, `[giggles]`, `[gasps]`, `[clears throat]`, `[pause]`, `[rushed]`, `[drawn out]`, `[worried]`, `[dismissive]`, `[sympathetic]`, `[reassuring]`, `[warmly]`, `[delighted]`; sound effects and accents (`[gunshot]`, `[applause]`, `[strong X accent]`) also exist but are not used in dialogue.
+- A tag can be read aloud as text when the voice does not match the delivery (for example a soft voice asked to `[shout]`); "choose a voice with a wide emotional range for tag-heavy scripts". Capitalisation adds emphasis; ellipses add pause and weight.
+- Unverified here: whether Bengali responds to tags, whether the with-timestamps alignment returns the bracket characters, `stability`/`voice_settings` (none are sent). See docs/SPEECH_ELEMENTS.md.
