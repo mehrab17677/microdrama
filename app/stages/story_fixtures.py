@@ -45,6 +45,14 @@ def make_script(ctx: dict, number: int) -> EpisodeScript:
     """Fifteen lines in three scenes; three consecutive lines per speaker; about 80 s by the guide's estimate."""
     speakers = [c.code for c in ctx["bible"].characters if c.speaks]
     lines = [ScriptLine(character_code=speakers[(i // 3) % len(speakers)], text=_line_text(ctx["language"], i), emotion=EMOTIONS[i % 3]) for i in range(15)]
+    from app.stages import speech
+
+    if speech.enabled():          # a few performed lines: a delivery tag, a reaction, a hesitation, a silence before a reply
+        lines[0].text = "[sighs] " + lines[0].text
+        lines[5].text = lines[5].text.replace(" ", "... ", 1)
+        lines[7].text = "[whispers] " + lines[7].text
+        lines[7].gap = "short"
+        lines[10].text = lines[10].text.split(" ", 4)[0] + " [pause] " + " ".join(lines[10].text.split(" ")[1:])
     scenes = [Scene(index=k, set_code="SET01", time_of_day="day", action="Two people face each other across a table.", lines=lines[k * 5:(k + 1) * 5]) for k in range(3)]
     return EpisodeScript(number=number, hook_action="A letter arrives.", scenes=scenes, cliffhanger_action="The door opens.", pronunciations=[])
 

@@ -7,7 +7,7 @@ disagree, the code wins: fix this file in the same change. Deeper detail lives i
 
 ## 1. What this is
 
-A pipeline that turns a story brief into a full **vertical micro-drama series**: 45 to 50 episodes of 75 to 90 seconds each, 9:16, 1080x1920, 24 fps,
+A pipeline that turns a story brief into a full **vertical micro-drama series**: 45 to 50 episodes of 75 to 90 seconds each (the runtime range is set per series at the summary review), 9:16, 1080x1920, 24 fps,
 dialogue in **Bangla (`bn`) or English (`en`)**. It writes the story, designs the look and the voices, plans shots, generates images and video, lip-syncs,
 mixes sound and music, burns captions, checks quality, and stops at human approval gates. Two categories:
 
@@ -111,7 +111,8 @@ app/
     poller.py          see processes
     errors.py          TransientError, PermanentError
     handlers/          one module per area; each lists KINDS (or a HANDLERS table)
-      story_handlers.py  llm_bible, llm_beats, llm_placement_plan, llm_script, llm_continuity, llm_wardrobe, llm_originality
+      story_handlers.py  llm_bible (the series summary), llm_cast, llm_wardrobe (outfit catalogue), llm_regen_cast, llm_regen_beat, llm_beats, llm_placement_plan,
+                         llm_script, llm_continuity, llm_originality, llm_outfit_assign
       look_handlers.py   llm_trait_sheet, llm_voice_profile, llm_audio_tag, image_master, image_pack, image_set_plate, sfx_ambience, voice_design
       brand_handlers.py  llm_product_sheet
       build_handlers.py  llm_shot_list, tts_line, music_episode, llm_shot_request, image_keyframe, ffmpeg_insert, ffmpeg_compile,
@@ -120,7 +121,9 @@ app/
       delivery_handlers.py ffmpeg_master, llm_marketing
       ingest_source.py, llm_story_check.py
       dryrun_stubs.py    stand-ins registered only when DRY_RUN=1 for kinds without a real handler
-  stages/              the domain logic handlers call: story.py (prompt assembly, retrieval, validation), originality.py,
+  story_edit.py       hand edits at the story review (summary, cast, beats, scripts): plain DB writes, checked, only while the section's gate is open
+  stages/              the domain logic handlers call: story.py (prompt assembly, retrieval, validation), story_sections.py (prompts, validators and in-place
+                       persistence for the three review sections, regen_block), speech.py (speech elements: tags, limits, dialects), originality.py,
                        look.py, shots.py, brand.py, brand_qa.py, ingest.py, learning.py, validation.py, story_fixtures.py
   media/
     routing.py         shot type -> tier -> model key; fallback method; lip-sync need and engine
@@ -163,14 +166,17 @@ the pilot upgrade), `learn_counted`. Audit notes (`audit_log.action` like `note:
 
 ## 6. Lifecycle: stages and gates
 
-`series.current_stage` follows `SeriesStage`: gate0 -> gate1 -> story -> gate2 -> visual -> gate3 -> build -> qa -> gate4 -> gate5 -> delivery -> done.
+`series.current_stage` follows `SeriesStage`: gate0 -> gate1 -> story -> gate2_summary -> gate2_cast -> gate2_script -> visual -> gate3 -> build -> qa -> gate4 -> gate5 -> delivery -> done.
+`enums.parse_gate(stage)` returns `(gate number, section)`; never slice a stage string. Gate 2 is decided per **section** (`gate_decisions.section`, `decision` payload carries it).
 `series.status`: running | waiting_jobs | waiting_gate | held_budget | done | discarded | failed.
 
 | Gate | What the human decides |
 |---|---|
 | 0 | Category (standard or ad placement), created with the production |
 | 1 | Intake: a user's own story is checked; an incomplete one waits here for edits |
-| 2 | Story: bible, beats, scripts (approve, or reject with targets: bible or scripts) |
+| 2a | Series summary (title, logline, episode count and runtime range, summary, tone, conflict, world rules): edit by hand, or regenerate with one feedback text |
+| 2b | Characters, sets, wardrobe (outfit catalogue): edit every field, add and remove rows, tick rows or whole groups to regenerate (all feedback sent in ONE call) |
+| 2c | Beat sheet and scripts: edit each episode's beat and script by hand, or send beats and scripts back one by one with feedback; approval re-validates everything |
 | 3 | Look: masters, packs, plates, voices (approve; or tick images to redo with notes, optionally with Nano Banana Pro) |
 | 4 | Pilot (first 3 episodes): continue, feedback (limited rounds: `pilot_rework_rounds`), or discard |
 | 5 | Final cut: approve or feedback |
@@ -206,6 +212,11 @@ Shot status: planned -> keyframe_ready -> rendering -> rendered -> syncing -> re
 - The runner inserts a `resume` command when a group has no active jobs (a conditional UPDATE prevents double resumes) and processes `graph_commands` per series
   in `created_at` order under an advisory lock. Command kinds: `start`, `resume`, `retry` (restart at a node with `Command(goto=...)`).
 - **Nodes never call vendors** and keep no data in state; everything is in Postgres.
+- Story chain: `enq_bible` (summary) -> `gate2_summary` -> `enq_cast` -> `enq_wardrobe` -> `gate2_cast` -> `enq_beats` (+ `enq_placement`, `validate_beats`) -> `enq_scripts` ->
+  `enq_continuity` -> `enq_story_checks` (originality) -> `enq_outfits` -> `gate2_script` -> `enq_outfits_final` -> visual. A `regenerate` decision goes back to the step
+  that rewrites the section (`enq_bible`; `enq_regen_cast`; `regen_script` -> `enq_regen_beats` / `enq_scripts`) and then to the same gate. Regeneration prompts carry the
+  current version and the feedback (`story_sections.regen_block`); rows are updated in place by code, never deleted and inserted (other rows point at them).
+  Tables are the source of truth for cast, sets, outfits, beats and scripts; `story_bibles` versions hold only the summary fields; `story.bible_view(sid)` assembles the prompt view.
 - Build order: shot_lists -> validate_shots -> audio_tags -> tts -> fit_durations -> keyframes -> keyframe_check -> requests -> clips -> lipsync -> sound ->
   compile -> qa -> plan_repairs (loops back to keyframes, max rounds) -> learn -> apply_learning -> gate4 (pilot) or gate5 (full).
 - `to_full_batch` (Gate 4 continue) runs `upgrade_draft_pilot`, then switches the batch to `full`.
@@ -294,8 +305,9 @@ Server-rendered Jinja pages (`app/web/templates`), sessions with argon2 password
 Forms post with `data-inline` and get JSON field errors back so inputs are kept. Live progress via `/events` (SSE).
 
 Routes: `/auth/{register,login,logout}`, `/` (dashboard), `/alerts`, `/team`, `/library` (+ `/library/upload`, `/library/genres`), `/productions/new`,
-`POST /productions`, `/productions/{id}` (tracker, progress rings, failure panel, Retry), `/productions/{id}/review/{story,look,episodes}`,
-`POST /productions/{id}/gate/{n}`, `/pilot`, `/retry`, `/budget`, `/feedback` (+ send, confirm), `/placements/{pid}/{approve,reject}`, `/reassemble`,
+`POST /productions`, `/productions/{id}` (tracker, progress rings, failure panel, Retry), `/productions/{id}/review/story[/{summary,cast,script}]`, `/productions/{id}/review/{look,episodes}`,
+`POST /productions/{id}/story/summary/save`, `/story/cast/save`, `/story/script/{n}/{beat,script}` (hand edits, JSON field errors), `POST /productions/{id}/title` (rename),
+`POST /productions/{id}/gate/{n}` (Gate 2 takes `section`, `decision` approve or regenerate, and `regen` JSON), `/pilot`, `/retry`, `/budget`, `/feedback` (+ send, confirm), `/placements/{pid}/{approve,reject}`, `/reassemble`,
 `/delivery` (+ `cost.csv`, `qa.csv`, `placements.csv`), `/media/{series_id}/{path}` (auth check, then 307 to a 1-hour presigned R2 URL), `POST /webhooks/fal`.
 
 ---
@@ -314,7 +326,7 @@ llm_roles, llm_max_tokens, price_book, vendor_concurrency, video_vendors, video_
 lipsync_fallback, timing, qa_thresholds, originality_cosine_max, image_quality, master_image_quality, image_provider, embedding_provider, image_models,
 nano_banana_resolution, image_prices, image_size_mode, seedance_fps, ambience_db, fal_timeout_minutes, gate_reminder_hours, story_min_words, chunk_words,
 ingest_group_words, max_upload_mb, pilot_rework_rounds, raw_retention_days, shot_count_range, episode_count_range, dryrun_episode_count, music_model,
-sfx_model, stt_model, voice_design_model, tts_model.
+sfx_model, stt_model, voice_design_model, tts_model, runtime_bounds, speech_elements (off by default), speech_dialects.
 
 Adding a key: add it to `CONFIG_DEFAULTS` with a description, read it with a fallback to the default if older databases may lack it, run
 `python -m scripts.seed_config` on existing databases, and mention it in the relevant doc.
@@ -350,7 +362,7 @@ bash scripts/dev_postgres.sh               # Postgres 16 + pgvector on localhost
   `clear_config_cache()`).
 - Vendor HTTP tests use fakes (monkeypatch `httpx.request` and set `DRY_RUN=0` inside the test). Never hit a real vendor in tests.
 - Test files by area: phase0 (migrations, preflight), phase1 (auth, team), phase2 (ledger, queue, budget), phase3 (vendor clients, webhook), phase4 (library),
-  phase5 (graph, gates, intake), phase6 (story), phase7 (look), phase8 (build, compile), phase9 (QA, repair, learning), phase10 (feedback, money, pages),
+  phase5 (graph, gates, intake), phase6 (story), test_story_sections (three-section story review, edits, regeneration), test_speech_elements, phase7 (look), phase8 (build, compile), phase9 (QA, repair, learning), phase10 (feedback, money, pages),
   phase11 (ad placement), phase12 (delivery, retention, concurrency), plus test_higgsfield, test_video_models, test_lipsync_fallback, test_fal_images,
   test_local_images, test_live_roles, test_retry, test_gate_feedback, test_ui_flows, test_hardening.
 
@@ -410,6 +422,8 @@ docs (and Higgsfield's free `POST /estimate/{model}`); add a smoke step in `scri
 - Unverified with real clips: Kling 4.0 / Kling 3.0 Pro output size and frame rate via Higgsfield, whether Kling 4.0 image-to-video always carries audio,
   Kling 3.0 Standard fields, Higgsfield's reading of `@Image1` tags in brand prompts, moderation of real logos and faces, Nano Banana Pro 2K portrait size,
   fal embedding limits, Seedance 2.0 1080p price on fal.
+- Speech elements (`speech_elements.enabled`, off): the tags are checked and the mechanics tested, and an open-source model (Bark, English) performed them without reading
+  the tag words aloud, but ElevenLabs `eleven_v3` has not been tried (no account yet), and nothing is verified in Bangla. Run `smoke_vendors.py --steps speech_elements` first.
 - Candidate not yet wired: MAGI-2 on Higgsfield (`sand/magi-2/...`, $0.08/s, 1080p, one generation at a time per account; API access currently returns
   `model_unavailable`).
 
@@ -417,6 +431,9 @@ docs (and Higgsfield's free `POST /estimate/{model}`); add a smoke step in `scri
 
 ## 23. Gotchas
 
+- Gate 2 has three stages (`gate2_summary`, `gate2_cast`, `gate2_script`); tests use `at_gate("2a"|"2b"|"2c")`, and `at_gate(2)` means the whole story is ready (it approves the first two sections on the way).
+- An edit function that holds the series row lock must write with its own connection (a second connection waits for the lock): `persist_summary` and `persist_script` take `conn`.
+- `dialogue_lines.text` is always the clean spoken words; the performed line (with `[tags]`) is `tts_text`. Read `text` everywhere except TTS.
 - A job that must run again needs a different request; otherwise the ledger returns the old row and nothing happens.
 - `get_config` caches for 30 s; tests must call `clear_config_cache()` after changing config.
 - The web process must never import or run the graph.

@@ -24,7 +24,9 @@ In Cloud Shell (the `>_` icon):
 - [ ] Sign in. The dashboard loads (the first visit can take a minute for the HTTPS certificate).
 - [ ] **Library**: upload the `.txt` with genre "revenge romance". Wait for status *ready*.
 - [ ] **New production → Standard drama**: pick the genre, 3 to 8 keywords, language English, the male lead photo and the female lead photo, look pictures. Start. *(Try leaving a field empty first: each problem appears under its own field and everything else you entered stays. Pictures show a preview with a ✕ to remove them.)*
-- [ ] **Gate 2, Story**: read the bible and beats. Optionally reject once with a note to see a redo, then approve.
+- [ ] **Gate 2a, Series summary**: change the title or the runtime range and press *Save changes* (an invalid range shows an error under its field and keeps everything). Type feedback and press *Regenerate with feedback*: a confirmation appears, then the summary is written again and waits for you. Approve (confirm).
+- [ ] **Gate 2b, Characters, sets, wardrobe**: edit a name, add a character (it needs an outfit before approval), tick *Regenerate* on one row and on a whole group, press *Send regeneration (N)*: one call rewrites exactly those rows. Approve (confirm).
+- [ ] **Gate 2c, Beat sheet and scripts**: open an episode, edit its script (speaker names are shown, not codes), save, then send one episode back for a rewrite. Approve (confirm).
 - [ ] **Gate 3, Look**: check character sheets and voices. Approval must be refused while a voice is missing; then approve.
 - [ ] **Look gate redo** (Gate 3): tick a picture (a sheet picture, a master, a set plate), type what to change, choose *Nano Banana Pro* and press *Redo the ticked pictures*. The same page returns with that picture made again. (In dry-run the picture is the sample, but the model choice and your note are recorded: Activity shows the redo.)
 - [ ] **Gate 4, Pilot episodes** (3 episodes): play one, mark a range, send feedback such as `Episode 2 (00:05-00:10) the pacing is slow`; confirm it maps to shots; then approve.

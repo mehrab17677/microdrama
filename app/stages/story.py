@@ -15,7 +15,8 @@ from app import db
 from app.config import get_config
 from app.graphs import common
 from app.models.story import (BeatSheetOut, CharacterDef, ContinuityReport, EpisodeBeat, EpisodeScript, PlacementPlan, SetDef, StoryBible, WardrobePlan)
-from app.text import contains_term, normalize_for_match, word_count
+from app.stages import speech
+from app.text import contains_term, normalize_for_match, strip_tags, tags_in, word_count
 from app.vendors import images
 
 LANGUAGE_NAME = {"bn": "Bangla, written in Bangla script (Bangladeshi usage, Bangladeshi names)", "en": "English"}
@@ -311,9 +312,11 @@ def sentence_count(text: str) -> int:
 
 def estimate_runtime(script: EpisodeScript) -> float:
     """Guide 9.4: 2.5 words per second of speech plus 2 seconds per action sentence."""
-    words = sum(word_count(l.text) for sc in script.scenes for l in sc.lines)
+    words = sum(word_count(strip_tags(l.text)) for sc in script.scenes for l in sc.lines)
     actions = sentence_count(script.hook_action) + sentence_count(script.cliffhanger_action) + sum(sentence_count(sc.action) for sc in script.scenes)
-    return words / WORDS_PER_SECOND + actions * SECONDS_PER_ACTION
+    timing = get_config("timing")
+    performed = sum(speech.extra_seconds(l.text, l.gap, timing) for sc in script.scenes for l in sc.lines)      # 0 unless speech elements are on
+    return words / WORDS_PER_SECOND + actions * SECONDS_PER_ACTION + performed
 
 
 def _is_language(text: str, language: str) -> bool:
@@ -332,7 +335,8 @@ def script_instructions(series: dict) -> str:
     """The writer's rules with this series' runtime range (75 to 90 s by default)."""
     lo, hi = runtime_range(series)
     mid = (lo + hi) / 2
-    return (SCRIPT_INSTRUCTIONS.replace("75 to 90 seconds", f"{lo:.0f} to {hi:.0f} seconds").replace("Aim for about 80 seconds", f"Aim for about {mid:.0f} seconds"))
+    text = SCRIPT_INSTRUCTIONS.replace("75 to 90 seconds", f"{lo:.0f} to {hi:.0f} seconds").replace("Aim for about 80 seconds", f"Aim for about {mid:.0f} seconds")
+    return text + "\n\n" + speech.speech_instructions() if speech.enabled() else text
 
 
 def validate_script(script: EpisodeScript, number: int, bible: StoryBible, language: str, runtime: tuple[float, float] = RUNTIME_RANGE) -> list[str]:
@@ -353,13 +357,20 @@ def validate_script(script: EpisodeScript, number: int, bible: StoryBible, langu
         for i, line in enumerate(sc.lines):
             if line.character_code not in speakers:
                 problems.append(f"scene {sc.index} line {i}: {line.character_code} is not a speaking character")
-            n = word_count(line.text)
+            clean = strip_tags(line.text)                              # the spoken words: tags are not words and not letters of the language
+            problems += [f"scene {sc.index} line {i}: {p}" for p in speech.validate_text(line.text)]
+            if line.gap not in speech.GAPS:
+                problems.append(f"scene {sc.index} line {i}: gap must be one of {', '.join(speech.GAPS)}")
+            elif line.gap != "none" and not speech.enabled():
+                problems.append(f"scene {sc.index} line {i}: a silence before a line is switched off (config speech_elements.enabled)")
+            n = word_count(clean)
             if n > LINE_MAX_WORDS:
                 problems.append(f"scene {sc.index} line {i} has {n} words; the limit is {LINE_MAX_WORDS}")
-            if not _is_language(line.text, language):
+            if not _is_language(clean, language):
                 problems.append(f"scene {sc.index} line {i} is not written in the series language ({language})")
     if not any(sc.lines for sc in script.scenes):
         problems.append("the episode has no dialogue")
+    problems += speech.validate_density([l.text for sc in script.scenes for l in sc.lines])
     est = estimate_runtime(script)
     if not runtime[0] <= est <= runtime[1]:
         problems.append(f"estimated runtime is {est:.0f} s (2.5 words/s + 2 s per action sentence); it must be {runtime[0]:.0f} to {runtime[1]:.0f} s"
@@ -445,9 +456,11 @@ def validate_continuity(report: ContinuityReport, scripts: dict[int, EpisodeScri
         scene = next((s for s in sc.scenes if s.index == e.scene), None) if sc else None
         if not scene or not 0 <= e.line_index < len(scene.lines):
             skipped.append(f"ep {e.episode} scene {e.scene} line {e.line_index}: no such line")
-        elif word_count(e.new_text) > LINE_MAX_WORDS or not e.new_text.strip():
+        elif word_count(strip_tags(e.new_text)) > LINE_MAX_WORDS or not strip_tags(e.new_text):
             skipped.append(f"ep {e.episode} scene {e.scene} line {e.line_index}: new text is empty or over {LINE_MAX_WORDS} words")
-        elif not _is_language(e.new_text, language):
+        elif speech.validate_text(e.new_text):
+            skipped.append(f"ep {e.episode} scene {e.scene} line {e.line_index}: " + "; ".join(speech.validate_text(e.new_text)))
+        elif not _is_language(strip_tags(e.new_text), language):
             skipped.append(f"ep {e.episode} scene {e.scene} line {e.line_index}: new text is not in the series language")
         else:
             valid.append(e)
@@ -490,8 +503,9 @@ def persist_script(series_id, episode_id, script: EpisodeScript, conn=None) -> N
         idx = 0
         for sc in script.scenes:
             for line in sc.lines:
-                c.execute("insert into dialogue_lines (series_id, episode_id, idx, character_id, text, emotion) values (%s, %s, %s, %s, %s, %s)",
-                          (series_id, episode_id, idx, chars[line.character_code], line.text.strip(), line.emotion.strip()))
+                performed = line.text.strip()
+                c.execute("insert into dialogue_lines (series_id, episode_id, idx, character_id, text, emotion, tts_text, gap) values (%s, %s, %s, %s, %s, %s, %s, %s)",
+                          (series_id, episode_id, idx, chars[line.character_code], strip_tags(performed), line.emotion.strip(), performed if tags_in(performed) else None, line.gap))
                 idx += 1
         for p in script.pronunciations:
             c.execute("insert into pronunciations (series_id, term, spoken_as) values (%s, %s, %s)"
@@ -526,7 +540,8 @@ def apply_continuity_edits(series_id, edits: list, scripts: dict[int, EpisodeScr
             idx = 0                                                  # rewrite the dialogue lines' text in order
             for sc in script.scenes:
                 for line in sc.lines:
-                    conn.execute("update dialogue_lines set text = %s where episode_id = %s and idx = %s", (line.text, ep_row["id"], idx))
+                    conn.execute("update dialogue_lines set text = %s, tts_text = %s where episode_id = %s and idx = %s",
+                                 (strip_tags(line.text), line.text if tags_in(line.text) else None, ep_row["id"], idx))
                     idx += 1
     return n
 

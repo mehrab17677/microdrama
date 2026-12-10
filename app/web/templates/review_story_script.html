@@ -38,7 +38,7 @@
   <p><small>In this episode: {% for c in e.beat.character_codes %}{{ names.get(c, c) }} ({{ c }}){{ ', ' if not loop.last }}{% endfor %}</small></p>
   {% if e.script %}<p><small><em>Opens:</em> {{ e.script.hook_action }}</small></p>
   {% for sc in e.script.scenes %}<div class="scene"><small>Scene {{ sc.index }} · {{ set_names.get(sc.set_code, sc.set_code) }} ({{ sc.set_code }}) · {{ sc.time_of_day }}: {{ sc.action }}</small>
-  {% for l in sc.lines %}<p style="margin:.15rem 0 .15rem .8rem"><span class="who">{{ names.get(l.character_code, l.character_code) }}</span> <small class="muted">({{ l.character_code }}, {{ l.emotion }})</small> {{ l.text }}</p>{% endfor %}</div>{% endfor %}
+  {% for l in sc.lines %}<p style="margin:.15rem 0 .15rem .8rem"><span class="who">{{ names.get(l.character_code, l.character_code) }}</span> <small class="muted">({{ l.character_code }}, {{ l.emotion }})</small>{% if l.gap and l.gap != 'none' %} <span class="chip tag">{{ l.gap }} silence before</span>{% endif %} {{ l.text|tagchips }}</p>{% endfor %}</div>{% endfor %}
   <p><small><em>Ends:</em> {{ e.script.cliffhanger_action }}</small></p>
   {% else %}<p>No script yet.</p>{% endif %}
  </div>
@@ -115,7 +115,8 @@
     var speakers = D.chars.filter(function (c) { return c.speaks; }).map(function (c) { return [c.code, c.name + " (" + c.code + ")"]; });
     function lineRow(box, ln, i, j) {
       var r = el("div", { class: "line", "data-line": "" });
-      r.append(select(speakers, ln.character_code, "scenes." + i + ".lines." + j + ".character_code"), input(ln.emotion, null), input(ln.text, "scenes." + i + ".lines." + j + ".text"));
+      r.append(select(speakers, ln.character_code, "scenes." + i + ".lines." + j + ".character_code"), input(ln.emotion, null), input(ln.text, "scenes." + i + ".lines." + j + ".text"),
+               select([["none", "no extra silence"], ["short", "short silence"], ["medium", "medium silence"], ["long", "long silence"]], ln.gap || "none", null));
       var rm = el("button", { type: "button", class: "quiet", title: "Remove the line" }, "✕"); rm.onclick = function () { r.remove(); window.mdDirty = true; }; r.appendChild(rm); box.appendChild(r);
     }
     function sceneBox(sc, i) {
@@ -141,7 +142,7 @@
       var out = { hook_action: hook.value, cliffhanger_action: cl.value, scenes: [], pronunciations: [] };
       scenes.querySelectorAll("[data-scene]").forEach(function (b) {
         var sels = b.querySelectorAll(":scope > .actions select"), sc = { set_code: sels[0].value, time_of_day: sels[1].value, action: b.querySelector("textarea").value, lines: [] };
-        b.querySelectorAll("[data-line]").forEach(function (r) { var c = r.children; sc.lines.push({ character_code: c[0].value, emotion: c[1].value, text: c[2].value }); });
+        b.querySelectorAll("[data-line]").forEach(function (r) { var c = r.children; sc.lines.push({ character_code: c[0].value, emotion: c[1].value, text: c[2].value, gap: c[3].value }); });
         out.scenes.push(sc);
       });
       pron.querySelectorAll("[data-pron]").forEach(function (r) { if (r.children[0].value.trim() && r.children[1].value.trim()) out.pronunciations.push({ term: r.children[0].value, spoken_as: r.children[1].value }); });

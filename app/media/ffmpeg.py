@@ -42,7 +42,7 @@ LIPSYNC_AUDIO_SECONDS = (2.0, 60.0)
 LIPSYNC_AUDIO_MAX_BYTES = 5 * 1024 * 1024
 
 
-def build_shot_audio(line_files: list[str | Path], line_seconds: list[float], timing: dict, total: float, out: str | Path) -> dict:
+def build_shot_audio(line_files: list[str | Path], line_seconds: list[float], timing: dict, total: float, out: str | Path, gaps: list[float] | None = None) -> dict:
     """shot_audio.mp3 (guide 10.3): silence(pad_head) + line 1 + silence(line_gap) + line 2 + ..., padded or cut to
     exactly `total` seconds. mono, 44.1 kHz, 128 kbps. Asserts the Kling lip-sync limits (2 to 60 s, 5 MB)."""
     from app.jobs.errors import PermanentError
@@ -62,7 +62,7 @@ def build_shot_audio(line_files: list[str | Path], line_seconds: list[float], ti
     silence(timing["pad_head"])
     for i, path in enumerate(line_files):
         if i:
-            silence(timing["line_gap"])
+            silence(gaps[i] if gaps else timing["line_gap"])           # a writer can ask for a longer (or shorter) silence before a line
         args.extend(["-i", str(path)])
         labels.append(f"[{len(labels)}:a]")
     graph = ";".join(f"{lab}aresample=44100,aformat=sample_fmts=fltp:channel_layouts=mono[a{n}]" for n, lab in enumerate(labels))

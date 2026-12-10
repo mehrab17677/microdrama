@@ -119,7 +119,7 @@ The last row matters: two different people can score about as high as the keyfra
 - **Retries show the model what went wrong.** A failed attempt's error is stored on the job; the next attempt's prompt lists it ("Your previous attempt was rejected for these problems"). Gate 2 reviewer notes are added too.
 - **Ranges are config:** `episode_count_range` [45, 50]; tests lower the minimum to keep runs fast.
 - **Originality** (`app/stages/originality.py`): blocklist (every script line, action and beat); wording (8 identical words in a row, whole corpus streamed once, same language); similarity (nearest chunk by cosine, over `originality_cosine_max`, same language, pinned lore version, own story included); plot (the model, any language, top five sources). Failing episodes get ONE rewrite inside the originality job; `same_story` is only reported. The report is a `qa_results` row (`check_name = 'originality'`) shown on the review page.
-- **Gate 2 page:** `GET /productions/{id}/review/story` (logline, cast, sets, beat sheet, scripts, wardrobe, originality, placement plan; approve and reject with a redo target for deciders at the gate).
+- **Gate 2 pages:** `GET /productions/{id}/review/story/{summary,cast,script}` (three sections, each with hand edits and regeneration from feedback; see docs/STORY_GATES.md).
 - **Open-source embeddings for tests** (`EMBEDDING_BACKEND=local`): all-MiniLM-L6-v2, 384 numbers zero-padded to 1536 (padding keeps cosine similarity). English only; vectors must not be mixed with OpenAI ones in one database. Tests clear it.
 
 ## Real story-stage run (17 Nov 2026, Claude Sonnet 5.5, Bangla, `scripts/smoke_story.py`)
@@ -271,3 +271,11 @@ return HTTP 400 for a missing required field of my minimal test body). Full refe
 - **Not offered:** Kling Avatar, Kling LipSync, LatentSync, Nano Banana Pro, standalone GPT Image (it exists as Marketing Studio Image 2.5 Flare, `marketing-studio/image/flare`, up to 16 references, not wired in), embeddings, any voice or audio model.
 - **Soul and Soul ID** (not used): Soul ID locks one person's face, trained from 1 to 100 images ($2.50), per model family; Soul 2 takes one Soul ID and at most one reference image per call.
 - Prices (estimate endpoint, USD per output second): Kling 4.0 0.1257 (720p) and 0.1879 (1080p); Kling 3.0 Pro 0.0962 (1080p, sound off); Kling 3.0 Standard 0.0714 (720p); Seedance 2.0 0.0804, 0.1735, 0.4293 (480p, 720p, 1080p).
+
+
+## ElevenLabs speech tags (read 9 Dec 2026, docs and blog; nothing here was run against the real API)
+
+- Eleven v3 and v4 **do not support SSML `<break>`**. Pauses come from ellipses, dashes, line breaks and the `[pause]` tag; too many break tags in one generation make the voice speed up or add artefacts.
+- Audio tags are inline `[square brackets]` read as performance direction: `[laughs]`, `[laughs harder]`, `[starts laughing]`, `[wheezing]`, `[whispers]`, `[sighs]`, `[exhales]`, `[sarcastic]`, `[curious]`, `[excited]`, `[crying]`, `[snorts]`, `[mischievously]`, `[swallows]`, `[gulps]`, `[frustrated sigh]`, `[giggles]`, `[gasps]`, `[clears throat]`, `[pause]`, `[rushed]`, `[drawn out]`, `[worried]`, `[dismissive]`, `[sympathetic]`, `[reassuring]`, `[warmly]`, `[delighted]`; sound effects and accents (`[gunshot]`, `[applause]`, `[strong X accent]`) also exist but are not used in dialogue.
+- A tag can be read aloud as text when the voice does not match the delivery (for example a soft voice asked to `[shout]`); "choose a voice with a wide emotional range for tag-heavy scripts". Capitalisation adds emphasis; ellipses add pause and weight.
+- Unverified here: whether Bengali responds to tags, whether the with-timestamps alignment returns the bracket characters, `stability`/`voice_settings` (none are sent). See docs/SPEECH_ELEMENTS.md.

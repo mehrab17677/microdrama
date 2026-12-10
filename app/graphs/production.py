@@ -30,6 +30,7 @@ from app.media.routing import method_tier
 from app.models.enums import AlertKind, story_stage
 from app.qa import face
 from app.stages import look as look_stage
+from app.stages import speech
 from app.stages import validation
 from app.vendors import images
 
@@ -486,13 +487,14 @@ def fit_durations(state):
     timing = get_config("timing")
     runtime = common.runtime_range(get_series(sid))
     for e in common.batch_episodes(sid, batch, ("shots_planned",)):
-        lines = db.fetch_all("select id, duration_seconds from dialogue_lines where episode_id = %s", (e["id"],))
+        lines = db.fetch_all("select id, duration_seconds, gap from dialogue_lines where episode_id = %s", (e["id"],))
         if any(l["duration_seconds"] is None for l in lines):
             continue  # a line failed to voice; the step that owned it already reported it
         dur = {l["id"]: float(l["duration_seconds"]) for l in lines}
+        gap = {l["id"]: speech.gap_seconds(l["gap"], timing) for l in lines}
         shots = db.fetch_all("select id, idx, tier, line_ids, spec from shots where episode_id = %s order by idx", (e["id"],))
         fitted = durations.fit_episode(
-            [{"idx": s["idx"], "tier": s["tier"], "line_durations": [dur[i] for i in s["line_ids"]], "est_seconds": s["spec"].get("est_seconds"), "fixed": bool(s["spec"].get("brand"))} for s in shots], timing, runtime)
+            [{"idx": s["idx"], "tier": s["tier"], "line_durations": [dur[i] for i in s["line_ids"]], "line_gaps": [gap[i] for i in s["line_ids"]], "est_seconds": s["spec"].get("est_seconds"), "fixed": bool(s["spec"].get("brand"))} for s in shots], timing, runtime)
         if fitted["too_long"]:
             if common.count_notes_since(sid, f"shots_redo:{e['number']}", common.retry_since(sid, "validate_shots", "fit_durations")) >= 2:
                 common.fail_series(sid, "fit_durations", f"episode {e['number']} still has a shot over 10 s after redoing the shot list")

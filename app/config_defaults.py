@@ -109,6 +109,41 @@ CONFIG_DEFAULTS: dict[str, tuple[object, str]] = {
     "pilot_rework_rounds": (1, "Gate 4 feedback rounds allowed"),
     "raw_retention_days": (30, "Retention for raw and failed clips"),
     "shot_count_range": ([8, 12], "Shots per episode (guide 9.6)"),
+    "speech_elements": (
+        {
+            "enabled": False,                      # OFF until a real voice test shows the tags are performed, not read aloud (docs/SPEECH_ELEMENTS.md)
+            "max_tags_per_line": 2,
+            "max_per_100_words": 6,
+            # category -> tag -> extra seconds the performance takes on top of the words (used by the runtime estimate)
+            "tags": {
+                "reactions": {"sighs": 0.7, "exhales": 0.6, "gasps": 0.5, "clears throat": 0.6, "swallows": 0.4, "gulps": 0.4, "laughs": 0.8, "giggles": 0.7, "snorts": 0.4,
+                              "crying": 1.0, "wheezing": 0.8, "inhales": 0.5, "sniffs": 0.4, "chuckles": 0.6, "sobbing": 1.0, "yawns": 0.8, "groans": 0.7},
+                "pacing": {"pause": 0.5, "short pause": 0.3, "long pause": 0.9, "rushed": 0.0, "drawn out": 0.2},
+                "manner": {"whispers": 0.0, "whispering": 0.0, "shouts": 0.0, "shouting": 0.0, "softly": 0.0, "quietly": 0.0, "muttering": 0.0, "voice breaking": 0.2,
+                           "trembling voice": 0.2, "flat": 0.0},
+                "emotion": {"sarcastic": 0.0, "curious": 0.0, "excited": 0.0, "worried": 0.0, "nervous": 0.0, "dismissive": 0.0, "sympathetic": 0.0, "reassuring": 0.0,
+                            "frustrated": 0.0, "warmly": 0.0, "mischievously": 0.0, "delighted": 0.0},
+            },
+            # tags that ElevenLabs does not document for v3: left out until a voice test shows they work (remove from this list to allow them)
+            "disabled": ["inhales", "sniffs", "chuckles", "sobbing", "yawns", "groans", "short pause", "long pause", "softly", "quietly", "muttering", "voice breaking",
+                         "trembling voice", "flat", "nervous"],
+            "gap_seconds": {"short": 0.6, "medium": 1.0, "long": 1.6},          # silence before a line; `none` is timing.line_gap
+            "punctuation_seconds": {"...": 0.3, "…": 0.3, "—": 0.15, "--": 0.15},
+        },
+        "Natural speech elements in scripts (sighs, pauses, hesitations): canonical tags, limits, extra seconds each adds, and the silence between lines. Off by default",
+    ),
+    "speech_dialects": (
+        {
+            "eleven_v3": {"mode": "bracket"},      # ElevenLabs reads [tags] as performance direction
+            "eleven_v4": {"mode": "bracket"},
+            "local": {"mode": "strip"},            # the test-only open-source voice has no emotion control: tags are removed
+            # open-source expressive models for tests (English only); a tag with no entry is dropped, a pause becomes an ellipsis
+            "dia": {"mode": "map", "map": {"sighs": "(sighs)", "laughs": "(laughs)", "chuckles": "(chuckles)", "clears throat": "(clears throat)", "gasps": "(gasps)", "coughs": "(coughs)"}},
+            "bark": {"mode": "map", "map": {"sighs": "[sighs]", "laughs": "[laughs]", "giggles": "[laughs]", "chuckles": "[laughs]", "gasps": "[gasps]", "clears throat": "[clears throat]"}},
+            "orpheus": {"mode": "map", "map": {"sighs": "<sigh>", "laughs": "<laugh>", "chuckles": "<chuckle>", "gasps": "<gasp>", "groans": "<groan>", "yawns": "<yawn>", "sniffs": "<sniffle>"}},
+        },
+        "How each voice model wants the canonical speech tags written: bracket (as written), strip (removed) or map (the model's own marks)",
+    ),
     "runtime_bounds": ([45, 150], "Shortest and longest episode runtime in seconds that the summary review accepts for a series' runtime range (default 75 to 90 s)"),
     "episode_count_range": ([45, 50], "Episodes per series (guide 9.4). Tests lower the minimum to keep runs fast"),
     # DRY_RUN fixtures only: how big the fake productions are

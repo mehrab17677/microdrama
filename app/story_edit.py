@@ -287,7 +287,8 @@ def build_script(number: int, data: dict) -> tuple[EpisodeScript, dict[str, list
             text = str(ln.get("text") or "").strip()
             if not text:
                 fields.setdefault(f"scenes.{i}.lines.{j}.text", []).append("The line must not be empty (remove it instead).")
-            lines.append(ScriptLine(character_code=str(ln.get("character_code") or "").strip(), text=text, emotion=str(ln.get("emotion") or "").strip() or "neutral"))
+            lines.append(ScriptLine(character_code=str(ln.get("character_code") or "").strip(), text=text, emotion=str(ln.get("emotion") or "").strip() or "neutral",
+                                    gap=str(ln.get("gap") or "none").strip()))
         scenes.append(Scene(index=i, set_code=str(sc.get("set_code") or "").strip(), time_of_day=str(sc.get("time_of_day") or "").strip(), action=str(sc.get("action") or "").strip(), lines=lines))
     pron = [Pronunciation(term=str(p.get("term") or "").strip(), spoken_as=str(p.get("spoken_as") or "").strip())
             for p in (data.get("pronunciations") or []) if str(p.get("term") or "").strip() and str(p.get("spoken_as") or "").strip()]

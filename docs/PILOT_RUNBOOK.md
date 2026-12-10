@@ -30,3 +30,9 @@ Compare the app's video spend with the Higgsfield and fal invoices (whether fal 
 ## 6. Calibrate before a full build
 Set `qa_thresholds` from the pilot: `face_match_min` (different generated people can score 0.35), `pack_match_min`, `likeness_max`, `hook_max_seconds`. Check the Bangla captions on the real episodes. Decide `pilot_rework_rounds`.
 Then continue to the full build only if the Gate 4 projection is acceptable.
+
+
+## Speech elements (optional, after the ElevenLabs voice test)
+
+Natural sighs, silences and hesitations in scripts are off by default. Once the ElevenLabs account exists and the Bangla voice test has passed, run `python scripts/smoke_vendors.py --out DIR --steps speech_elements --yes-spend`
+(about $0.15), have a native Bangla listener approve the audio, then follow "Turning it on" in `docs/SPEECH_ELEMENTS.md`.

@@ -13,11 +13,12 @@ def clamp(x: float, lo: float, hi: float) -> float:
     return max(lo, min(hi, x))
 
 
-def planned_seconds(line_durations: list[float], est_seconds: float | None, timing: dict) -> float:
+def planned_seconds(line_durations: list[float], est_seconds: float | None, timing: dict, line_gaps: list[float] | None = None) -> float:
     """Seconds used in the cut. A shot with lines: head pad + speech + gaps + tail pad. Others: the
-    director's estimate clamped to 2..10."""
+    director's estimate clamped to 2..10. `line_gaps` (seconds of silence before each line; the first is ignored) replaces the ordinary line gap."""
     if line_durations:
-        speech = sum(line_durations) + timing["line_gap"] * (len(line_durations) - 1)
+        gaps = sum(line_gaps[1:len(line_durations)]) if line_gaps else timing["line_gap"] * (len(line_durations) - 1)
+        speech = sum(line_durations) + gaps
         return timing["pad_head"] + speech + timing["pad_tail"]
     return clamp(est_seconds if est_seconds is not None else 4.0, MIN_EST, MAX_EST)
 
@@ -61,7 +62,7 @@ def rescale_nonspeaking(speaking_total: float, est: list[float], runtime_range: 
 def fit_episode(shots: list[dict], timing: dict, runtime_range: tuple[float, float] = RUNTIME_RANGE) -> dict:
     """shots: [{idx, tier, line_durations: [...], est_seconds}] in order.
     Returns {planned: {idx: s}, render: {idx: int}, runtime, too_long: [idx], in_range: bool}."""
-    planned = {s["idx"]: planned_seconds(s["line_durations"], s.get("est_seconds"), timing) for s in shots}
+    planned = {s["idx"]: planned_seconds(s["line_durations"], s.get("est_seconds"), timing, s.get("line_gaps")) for s in shots}
     for s in shots:  # a B1 shot's audio is the clip's audio, and the lip-sync/avatar endpoints need at least 2 s of it
         if s["tier"] == "B1" and s["line_durations"]:
             planned[s["idx"]] = max(planned[s["idx"]], MIN_AUDIO)

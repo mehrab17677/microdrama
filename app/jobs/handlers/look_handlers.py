@@ -106,7 +106,8 @@ def llm_voice_profile(job: dict) -> dict:
     char = db.fetch_one("select * from characters where id = %s", (job["request"]["character_id"],))
     series = common.get_series(sid)
     material = (f"Character {char['code']} {char['name']}: {char['role']}, age {char['age'] or 'adult'}, personality: {char['personality'] or ''}.\n"
-                f"Look: {char['visual_description']}\nDialogue language: {series['language']}." + _previous(job))
+                f"Look: {char['visual_description']}\nDialogue language: {series['language']}."
+                + (f"\nHow they talk (the voice should suit it): {char['speech_style']}" if char["speech_style"] else "") + _previous(job))
     profile, usage = llm.complete("writer", look.VOICE_INSTRUCTIONS, [{"role": "user", "content": material}], schema=VoiceProfile,
                                   fixture=lambda: _voice_fixture(series["language"], char["is_lead"]))
     _fail_if(look.validate_voice_profile(profile, series["language"]))
@@ -137,7 +138,7 @@ def _emotion_groups(job: dict) -> dict:
 
 
 def _line_tags(job: dict) -> dict:
-    lines = db.fetch_all("select idx, emotion from dialogue_lines where episode_id = %s and audio_tag is null order by idx", (job["episode_id"],))
+    lines = db.fetch_all("select idx, emotion from dialogue_lines where episode_id = %s and audio_tag is null and tts_text is null order by idx", (job["episode_id"],))
     if not lines:
         return {"tagged": 0}
     note = job["request"].get("note") or ""

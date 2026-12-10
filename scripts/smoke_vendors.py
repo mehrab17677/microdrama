@@ -162,6 +162,32 @@ def step_speech(out: Path) -> None:
     RESULTS["speech"] = res
 
 
+def step_speech_elements(out: Path) -> None:
+    """Gate for config speech_elements.enabled (about $0.15 of speech plus speech-to-text): do the canonical tags come back PERFORMED rather than read aloud,
+    in English and in Bangla? Each tagged line is spoken, transcribed with scribe, and the transcript is compared with the clean words; the alignment is checked
+    for the bracket characters (word_timings assumes they are present). A native Bangla listener must also approve the audio before the switch is turned on."""
+    from app.stages import speech
+    from app.text import strip_tags, tags_in
+
+    lines = {"en": ["[sighs] I did not expect to see you here tonight.", "I— I didn't mean to... [pause] never mind.", "[whispers] Don't tell anyone [clears throat] about the letter."],
+             "bn": ["[sighs] আমি আজ রাতে তোমাকে এখানে দেখব ভাবিনি।", "আমি... [pause] মানে, আমি বলতে চাইনি।", "[whispers] কাউকে বোলো না [clears throat] চিঠিটার কথা।"]}
+    res = {}
+    for lang, texts in lines.items():
+        voices = eleven.design_voice("A calm adult woman with a warm low voice and a wide emotional range" + (", Bangladeshi accent" if lang == "bn" else ""))[0]
+        voice_id = eleven.save_voice(voices[0]["generated_voice_id"], f"smoke-speech-{lang}", "speech element test voice")
+        rows = []
+        for i, text in enumerate(texts):
+            data, usage = eleven.speech(speech.render_for_backend(text, eleven.dialect_key()), voice_id, lang, 1)
+            path = out / f"speech_elements_{lang}_{i}.mp3"
+            path.write_bytes(data["audio"])
+            transcript, _ = eleven.transcribe(data["audio"], lang)
+            alignment = data["alignment"] or {}
+            rows.append({"text": text, "clean": strip_tags(text), "transcript": transcript, "alignment_has_brackets": "[" in "".join(alignment.get("characters", [])),
+                         "duration": probe(path), "tags_read_aloud": [t for t in tags_in(text) if t.split()[0] in transcript.lower()]})
+        res[lang] = rows
+    RESULTS["speech_elements"] = res
+
+
 def step_music(out: Path) -> None:
     audio, usage = eleven.music("Tense cinematic underscore, slow pulse, instrumental, no vocals", 10_000)
     (out / "music.mp3").write_bytes(audio)
@@ -243,7 +269,7 @@ def step_latentsync(out: Path) -> None:
     RESULTS["latentsync"] = {"request_id": rid, "probe": probe(path), "estimated_cost": falmedia.estimate_cost("latentsync", duration=4)}
 
 
-STEPS = {f.__name__[5:]: f for f in (step_openai_text, step_embeddings, step_image, step_nanobanana, step_kling, step_seedance, step_avatar, step_lipsync, step_latentsync, step_brandshot, step_higgsfield_estimates, step_higgsfield_clips, step_speech, step_music)}
+STEPS = {f.__name__[5:]: f for f in (step_openai_text, step_embeddings, step_image, step_nanobanana, step_kling, step_seedance, step_avatar, step_lipsync, step_latentsync, step_brandshot, step_higgsfield_estimates, step_higgsfield_clips, step_speech, step_speech_elements, step_music)}
 
 
 def main() -> int:

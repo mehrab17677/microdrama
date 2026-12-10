@@ -20,7 +20,7 @@ from app.media.routing import method_tier, needs_lipsync, shot_model_key
 from app.models.shots import ShotList, ShotRequest
 from app.qa import face
 from app import placement
-from app.stages import brand as brand_stage, look, shots as shots_stage, story
+from app.stages import brand as brand_stage, look, shots as shots_stage, speech as speech_stage, story
 from app.stages.ingest import _cost_rows
 from app.vendors import eleven, falmedia, higgsfield, images, llm, storage
 
@@ -66,16 +66,19 @@ def _episode(job) -> dict:
 
 
 def tts_line(job: dict) -> dict:
-    """One dialogue line: pronunciations applied, audio tag in square brackets in front, the character's voice."""
+    """One dialogue line: pronunciations applied; the performed line (speech elements) when the writer wrote one, else the audio tag in square brackets in front; the character's voice."""
     sid = job["series_id"]
     line = db.fetch_one("select l.*, c.voice_id, c.name char_name from dialogue_lines l join characters c on c.id = l.character_id where l.id = %s", (job["request"]["line_id"],))
     if not line["voice_id"]:
         raise PermanentError(f"{line['char_name']} has no voice yet")
     ep = _episode(job)
     pairs = [(p["term"], p["spoken_as"]) for p in db.fetch_all("select term, spoken_as from pronunciations where series_id = %s", (sid,))]
-    text = eleven.apply_pronunciations(line["text"], pairs)
-    if line["audio_tag"]:
-        text = f"[{line['audio_tag']}] {text}"
+    if line["tts_text"] and speech_stage.enabled():       # the line as the writer performed it: tags in the syntax of this voice model
+        text = speech_stage.render_for_backend(eleven.apply_pronunciations(line["tts_text"], pairs), eleven.dialect_key())
+    else:
+        text = eleven.apply_pronunciations(line["text"], pairs)
+        if line["audio_tag"]:
+            text = f"[{line['audio_tag']}] {text}"
     language = common.get_series(sid)["language"]
     out, usage = eleven.speech(text, line["voice_id"], language, eleven.stable_seed(str(line["id"]), line["version"]))
     key = f"series/{sid}/episodes/{ep['number']:02d}/audio/line_{line['idx']}.mp3"
@@ -335,7 +338,7 @@ def shot_audio_key(sid, shot: dict) -> str:
 
 def build_and_store_shot_audio(sid, shot: dict, total: float) -> dict:
     """shot_audio.mp3 for a speaking shot, `total` seconds long, uploaded to R2."""
-    lines = db.fetch_all("select audio_r2_key, duration_seconds from dialogue_lines where id = any(%s) order by idx", (shot["line_ids"],))
+    lines = db.fetch_all("select audio_r2_key, duration_seconds, gap from dialogue_lines where id = any(%s) order by idx", (shot["line_ids"],))
     if any(l["audio_r2_key"] is None for l in lines):
         raise PermanentError("a line of this shot has no voice-over yet")
     with tempfile.TemporaryDirectory() as tmp:
@@ -345,7 +348,8 @@ def build_and_store_shot_audio(sid, shot: dict, total: float) -> dict:
             storage.get_to_file(l["audio_r2_key"], f)
             files.append(f)
         out = Path(tmp) / "shot_audio.mp3"
-        info = ffmpeg.build_shot_audio(files, [float(l["duration_seconds"]) for l in lines], get_config("timing"), total, out)
+        timing = get_config("timing")
+        info = ffmpeg.build_shot_audio(files, [float(l["duration_seconds"]) for l in lines], timing, total, out, [speech_stage.gap_seconds(l["gap"], timing) for l in lines])
         storage.put_file(shot_audio_key(sid, shot), out)
     return info
 
@@ -481,16 +485,18 @@ def ffmpeg_compile(job: dict) -> dict:
                 amb = work_dir / f"amb{n}.mp3"
                 storage.get_to_file(s["ambience_r2_key"], amb)
             if s["line_ids"]:
-                rows = db.fetch_all("select text, audio_r2_key, duration_seconds, alignment from dialogue_lines where id = any(%s) order by idx", (s["line_ids"],))
+                rows = db.fetch_all("select text, audio_r2_key, duration_seconds, alignment, gap from dialogue_lines where id = any(%s) order by idx", (s["line_ids"],))
                 files = []
                 for i, r in enumerate(rows):
                     f = work_dir / f"s{n}_{i}.mp3"
                     storage.get_to_file(r["audio_r2_key"], f)
                     files.append(f)
                 speech = work_dir / f"speech{n}.mp3"
-                ffmpeg.build_shot_audio(files, [float(r["duration_seconds"]) for r in rows], timing, max(planned, ffmpeg.LIPSYNC_AUDIO_SECONDS[0]), speech)
+                ffmpeg.build_shot_audio(files, [float(r["duration_seconds"]) for r in rows], timing, max(planned, ffmpeg.LIPSYNC_AUDIO_SECONDS[0]), speech,
+                                        [speech_stage.gap_seconds(r["gap"], timing) for r in rows])
                 media_compile.shot_audio_wav(planned, a, speech=speech, ambience=amb, ambience_db=ambience_db, gain_db=gain)
-                caption_shots.append({"start": start, "lines": [{"text": r["text"], "duration": float(r["duration_seconds"]), "words": (r["alignment"] or {}).get("words")} for r in rows]})
+                caption_shots.append({"start": start, "lines": [{"text": r["text"], "duration": float(r["duration_seconds"]), "words": (r["alignment"] or {}).get("words"),
+                                                                           "gap_before": speech_stage.gap_seconds(r["gap"], timing)} for r in rows]})
             elif s["tier"] == "INSERT":
                 media_compile.shot_audio_wav(planned, a, ambience=amb, ambience_db=ambience_db)
             else:

@@ -229,7 +229,7 @@ def shot_list_items(sid, batch, rnd) -> list[WorkItem]:
 def audio_tag_items(sid, batch, rnd) -> list[WorkItem]:
     items = []
     for e in common.batch_episodes(sid, batch):
-        lines = db.fetch_all("select id, version from dialogue_lines where episode_id = %s and audio_tag is null order by idx", (e["id"],))
+        lines = db.fetch_all("select id, version from dialogue_lines where episode_id = %s and audio_tag is null and tts_text is null order by idx", (e["id"],))
         if lines:
             items.append(WorkItem(JobKind.llm_audio_tag, copy_vendor(), {"purpose": "line_tags", "episode": e["number"], "lines": _digest(f"{l['id']}:{l['version']}" for l in lines),
                                                                                   **({"note": note} if (note := common.latest_note(sid, f"voice_note:{e['number']}")) else {})}, episode_id=e["id"]))
@@ -240,8 +240,8 @@ def tts_items(sid, batch, rnd) -> list[WorkItem]:
     items = []
     price = get_config("price_book")["speech_per_1k_chars"]
     for e in common.batch_episodes(sid, batch):
-        for l in db.fetch_all("select id, version, text, character_id from dialogue_lines where episode_id = %s and audio_r2_key is null order by idx", (e["id"],)):
-            items.append(WorkItem(JobKind.tts_line, ELEVEN, {"line_id": str(l["id"]), "version": l["version"]}, episode_id=e["id"], estimated_cost=len(l["text"]) / 1000 * price))
+        for l in db.fetch_all("select id, version, text, tts_text, character_id from dialogue_lines where episode_id = %s and audio_r2_key is null order by idx", (e["id"],)):
+            items.append(WorkItem(JobKind.tts_line, ELEVEN, {"line_id": str(l["id"]), "version": l["version"]}, episode_id=e["id"], estimated_cost=len(l["tts_text"] or l["text"]) / 1000 * price))
     return items
 
 

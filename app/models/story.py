@@ -115,8 +115,9 @@ class BeatSheet(BaseModel):
 
 class ScriptLine(BaseModel):
     character_code: str
-    text: str                    # in the series language, at most 20 words
+    text: str                    # in the series language, at most 20 spoken words; may carry [speech tags] when speech elements are on
     emotion: str                 # free text
+    gap: str = "none"            # silence before the line: none | short | medium | long
 
 
 class Scene(BaseModel):
