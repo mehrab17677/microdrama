@@ -373,7 +373,7 @@ def test_the_loop_ends_after_round_three_and_a_stubborn_shot_uses_the_fallback_r
     shot = episode1_shot(sid, 0)
     assert shot["status"] == "qa_failed" and shot["attempts"] == 3 and shot["fallback_used"]                                # re-rendered twice, then the fallback route, then stopped
     clips = jobs_for(sid, "video_clip", shot["id"])
-    assert len(clips) == 4 and clips[0]["endpoint"] == higgsfield.HAPPY_WAN and clips[-1]["endpoint"] == higgsfield.SEEDANCE2_I2V        # tier A (Happy Wan) falls back to Seedance 2.0
+    assert len(clips) == 4 and clips[0]["endpoint"] == "vosu/happy-wan" and clips[-1]["endpoint"] == higgsfield.SEEDANCE2_I2V        # tier A (Happy Wan on VOSU) falls back to Seedance 2.0 (Higgsfield)
     assert clips[-1]["request"]["arguments"]["generate_audio"] is True
     s = db.fetch_one("select status, current_stage from series where id = %s", (sid,))
     assert s["status"] == "waiting_gate" and s["current_stage"] == "gate4"
