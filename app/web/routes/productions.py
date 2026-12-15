@@ -108,6 +108,7 @@ def production_page(request: Request, series_id: uuid.UUID, user: dict = Depends
     return templates.TemplateResponse(request, "production.html", {
         "user": user, "s": s, "can_decide": can_decide, "tracker": overview.tracker(s), "progress": overview.progress(s), "episodes": overview.episode_grid(series_id), "spend": overview.spend(series_id),
         "activity": overview.activity(series_id),
+        "ambiguous": db.fetch_all("select id, kind, vendor, endpoint, error, submitted_at, locked_at, created_at from jobs where series_id = %s and status = 'ambiguous' order by created_at", (series_id,)),
         "gate": (parse_gate(s["current_stage"]) or (None, None))[0] if s["status"] == "waiting_gate" else None,
         "gate_section": (parse_gate(s["current_stage"]) or (None, None))[1] if s["status"] == "waiting_gate" else None,
     })
@@ -294,6 +295,23 @@ def retry_production(ctx: dict = Depends(require_decider)):
     except retry.RetryError as exc:
         raise HTTPException(exc.status, exc.detail) from exc
     return RedirectResponse(f"/productions/{ctx['series']['id']}", status_code=303)
+
+
+@router.post("/productions/{series_id}/jobs/{job_id}/resolve")
+def resolve_ambiguous_job(job_id: uuid.UUID, ctx: dict = Depends(require_decider), action: str = Form("")):
+    """A paid submission whose outcome is unknown (status ambiguous): resend it, accepting a possible double charge, or mark it failed. Admin only."""
+    from app.jobs import ledger
+
+    if ctx["user"]["role"] != "admin":
+        raise HTTPException(403, "Only the admin can resolve a paid submission whose outcome is unknown.")
+    job = db.fetch_one("select series_id from jobs where id = %s", (job_id,))
+    if job is None or job["series_id"] != ctx["series"]["id"]:
+        raise HTTPException(404, "Job not found.")
+    if action not in ("resubmit", "fail"):
+        raise HTTPException(400, "Choose resubmit or fail.")
+    if not ledger.resolve_ambiguous(job_id, action, ctx["user"]["id"]):
+        raise HTTPException(409, "This job is no longer waiting for a decision.")
+    return RedirectResponse(f"/productions/{ctx['series']['id']}#ambiguous", status_code=303)
 
 
 @router.post("/productions/{series_id}/pilot")

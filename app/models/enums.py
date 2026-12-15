@@ -71,6 +71,7 @@ class JobStatus(StrEnum):
     succeeded = "succeeded"
     failed = "failed"
     cancelled = "cancelled"
+    ambiguous = "ambiguous"     # a paid submission whose outcome is unknown: parked for a person, never resent automatically
 
 
 class JobPhase(StrEnum):
@@ -210,6 +211,7 @@ class AlertKind(StrEnum):
     feedback_status = "feedback_status"
     gate_reminder = "gate_reminder"
     access_request = "access_request"
+    job_ambiguous = "job_ambiguous"
 
 
 # Gate 2 (story review) has three sections, decided in this order. Gates 3, 4 and 5 have no sections.

@@ -138,7 +138,7 @@ app/
                        storage.py, errors.py, fixtures.py,
                        local_images.py / local_embeddings.py / local_voice.py (test-only open-source stand-ins)
   web/                 main.py, auth.py (argon2, sessions), deps.py, templating.py, routes/*.py, templates/*.html
-migrations/            0001_init.sql ... 0008_vendor_tokens.sql
+migrations/            0001_init.sql ... 0009_ambiguous_jobs.sql
 scripts/               migrate, seed_config, preflight, create_admin, reset_password, smoke_vendors, smoke_story, smoke_look,
                        retention, retire_rules, reembed_library, make_fixtures, dev_postgres.sh, set_secret.sh, live_story.sh, vosu_login, vosu_check,
                        gcp_create_vm.sh, vm_bootstrap.sh
@@ -184,6 +184,7 @@ the pilot upgrade), `learn_counted`. Audit notes (`audit_log.action` like `note:
 | 5 | Final cut: approve or feedback |
 
 Batches: `pilot` (first episodes) then `full`. Episode status: outlined -> scripted -> shots_planned -> voiced -> keyframed -> rendered -> compiled -> qa_passed -> approved.
+Job status: queued -> running -> submitted -> succeeded | failed | cancelled, or `ambiguous` (outcome unknown; a person decides).
 Shot status: planned -> keyframe_ready -> rendering -> rendered -> syncing -> ready -> qa_passed | qa_failed | needs_human.
 
 ---
@@ -197,6 +198,13 @@ Shot status: planned -> keyframe_ready -> rendering -> rendered -> syncing -> re
 - **Handlers**: sync kinds implement `run(job) -> dict`; async kinds (`video_clip`, `lipsync`) implement `submit(job) -> vendor request id` and
   `finalize(job) -> dict`. Results may include `actual_cost` and `cost_log` rows (`{vendor, model, units, unit_name, cost_usd}`).
 - **Errors**: raise `TransientError` (429, 5xx, timeouts; retried in place with backoff) or `PermanentError` (the attempt fails; repair logic decides next).
+  `AmbiguousSubmit` (a `PermanentError`) means a paid request was sent and its answer lost: with `ambiguous_submission_guard` on, the worker parks the job as
+  `ambiguous` instead (see below).
+- **Ambiguous submissions** (fal and VOSU take no idempotency key; Higgsfield does): `ledger.mark_submit_started` is committed just before the paid POST; a worker
+  that dies after it, without recording the vendor's id, leaves a job that `requeue_stale_running` parks as `ambiguous` (not refunded, never re-claimed). An
+  `ambiguous` job counts as active (its wait group waits), alerts the owner and admins (`job_ambiguous`), and is listed on the production page, where only the
+  admin resends it (accepting a possible double charge) or marks it failed (`POST /productions/{id}/jobs/{job_id}/resolve`, audit-logged).
+  fal is submitted with ONE plain POST to its queue (`falmedia.submit`), because `fal_client.submit` retries a POST up to 10 times on a lost answer.
   `app/vendors/errors.py` maps HTTP/SDK errors.
 - **Claiming** respects `vendor_concurrency` per vendor (a limit of 0 pauses a vendor) and, for `budget_class = video` jobs in the submit phase, the budget.
 - **Budget** (`app/budget.py`): one row per series and batch, created when clips are first enqueued (planned cost of one attempt of every clip and lip-sync).
@@ -331,7 +339,7 @@ lipsync_fallback, timing, qa_thresholds, originality_cosine_max, image_quality, 
 nano_banana_resolution, image_prices, image_size_mode, seedance_fps, ambience_db, fal_timeout_minutes, gate_reminder_hours, story_min_words, chunk_words,
 ingest_group_words, max_upload_mb, pilot_rework_rounds, raw_retention_days, shot_count_range, episode_count_range, dryrun_episode_count, music_model,
 sfx_model, stt_model, voice_design_model, tts_model, runtime_bounds, speech_elements (off by default), speech_dialects, model_concurrency (`vendor:model_key`),
-vosu_models, vosu_folder.
+vosu_models, vosu_folder, ambiguous_submission_guard (on by default).
 
 Adding a key: add it to `CONFIG_DEFAULTS` with a description, read it with a fallback to the default if older databases may lack it, run
 `python -m scripts.seed_config` on existing databases, and mention it in the relevant doc.
@@ -369,7 +377,7 @@ bash scripts/dev_postgres.sh               # Postgres 16 + pgvector on localhost
 - Vendor HTTP tests use fakes (monkeypatch `httpx.request` and set `DRY_RUN=0` inside the test). Never hit a real vendor in tests.
 - Test files by area: phase0 (migrations, preflight), phase1 (auth, team), phase2 (ledger, queue, budget), phase3 (vendor clients, webhook), phase4 (library),
   phase5 (graph, gates, intake), phase6 (story), test_story_sections (three-section story review, edits, regeneration), test_speech_elements, phase7 (look), phase8 (build, compile), phase9 (QA, repair, learning), phase10 (feedback, money, pages),
-  phase11 (ad placement), phase12 (delivery, retention, concurrency), plus test_vosu, test_higgsfield, test_video_models, test_lipsync_fallback, test_fal_images,
+  phase11 (ad placement), phase12 (delivery, retention, concurrency), plus test_vosu, test_ambiguous, test_ambiguous_web, test_higgsfield, test_video_models, test_lipsync_fallback, test_fal_images,
   test_local_images, test_live_roles, test_retry, test_gate_feedback, test_ui_flows, test_hardening.
 
 ---
@@ -446,6 +454,7 @@ docs (and Higgsfield's free `POST /estimate/{model}`); add a smoke step in `scri
 - An edit function that holds the series row lock must write with its own connection (a second connection waits for the lock): `persist_summary` and `persist_script` take `conn`.
 - `dialogue_lines.text` is always the clean spoken words; the performed line (with `[tags]`) is `tts_text`. Read `text` everywhere except TTS.
 - A job that must run again needs a different request; otherwise the ledger returns the old row and nothing happens.
+- Never call `fal_client.submit` for a paid job: it retries the POST internally. Use `falmedia.submit` (one POST). Polling through `fal_client` is fine.
 - `get_config` caches for 30 s; tests must call `clear_config_cache()` after changing config.
 - The web process must never import or run the graph.
 - Graph state holds only four keys; do not add lists (no reducers exist).

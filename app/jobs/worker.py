@@ -9,7 +9,7 @@ import time
 
 from app.config import get_settings
 from app.jobs import ledger, queue
-from app.jobs.errors import PermanentError, TransientError
+from app.jobs.errors import AmbiguousSubmit, PermanentError, TransientError
 from app.jobs.handlers import get_handler, is_async
 
 log = logging.getLogger("worker")
@@ -39,16 +39,36 @@ def process(job: dict) -> None:
         if job["phase"] == "finalize":
             ledger.succeed(job["id"], _call_with_retry(handler.finalize, job))
         elif is_async(handler):
-            ledger.mark_submitted(job["id"], _call_with_retry(handler.submit, job))
+            _record_submitted(job, _call_with_retry(handler.submit, job))
         else:
             ledger.succeed(job["id"], _call_with_retry(handler.run, job))
         log.info("job finished", extra={**ctx, "duration_ms": round((time.monotonic() - started) * 1000)})
+    except AmbiguousSubmit as exc:
+        if ledger.guard_on():
+            log.error("job parked as ambiguous: %s", exc, extra=ctx)
+            ledger.park_ambiguous(job["id"], str(exc))
+        else:
+            log.warning("job failed: %s", exc, extra=ctx)
+            _failed(job, handler, str(exc))
     except PermanentError as exc:
         log.warning("job failed: %s", exc, extra=ctx)
         _failed(job, handler, str(exc))
     except Exception as exc:  # noqa: BLE001 - a bug in a handler must not leave the job stuck
         log.exception("job crashed", extra=ctx)
         _failed(job, handler, f"{type(exc).__name__}: {exc}")
+
+
+def _record_submitted(job: dict, vendor_request_id: str) -> None:
+    """The vendor accepted the request: record its id. A database error here would otherwise lose the id of a paid job, so it is retried; if it still
+    fails, the job is parked as ambiguous with the id in its error text (requeue_stale_running would park it anyway, without the id)."""
+    for wait in (0, 1, 2, 4):
+        _sleep(wait)
+        try:
+            ledger.mark_submitted(job["id"], vendor_request_id)
+            return
+        except Exception:  # noqa: BLE001
+            log.exception("could not record vendor request %s for job %s", vendor_request_id, job["id"])
+    ledger.park_ambiguous(job["id"], f"the vendor accepted this request as {vendor_request_id}, but the id could not be recorded")
 
 
 def _failed(job: dict, handler, message: str) -> None:

@@ -308,3 +308,14 @@ Read from the model pages on open.higgsfield.ai (API reference and playground). 
   "vosuUrl", "videoUrl", "imageUrl"}], "allDone"}`; the video is on `cdn.vosu.ai`.
 - Terms (vosu.ai/policy/tos, effective 7 Dec 2026): automated processes and integrations are allowed; the account owner manages their access.
 
+## Ambiguous submissions and fal_client's own retries (15 Dec 2026)
+
+- `fal_client` 1.0.3 (`client.py`: `_maybe_retry_request`, `MAX_ATTEMPTS = 10`) retries the queue submission POST on any `httpx.TimeoutException` (unless a
+  request-timeout header was set), any `httpx.TransportError` (dropped connection, read error) and HTTP 408, 409 and 429, with no idempotency key. A lost
+  answer could therefore become a second, paid request inside the library. The app now sends the queue POST itself, once (`falmedia.submit`:
+  `POST https://queue.fal.run/{endpoint}`, `?fal_webhook=` when a public URL is set, `Authorization: Key FAL_KEY`, answer `{request_id, status_url,
+  response_url, cancel_url}`, the same wire format fal_client uses). Polling and results still go through fal_client (safe to repeat).
+- Before this, a worker that died after the POST but before recording the request id was requeued after 15 minutes and resent (a double charge), and a
+  read timeout was retried in place up to 5 times. Both now park the job as `ambiguous` (config `ambiguous_submission_guard`, on). VOSU is treated the same
+  (no idempotency key); Higgsfield sends `Idempotency-Key` = job id and is not affected.
+

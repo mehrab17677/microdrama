@@ -15,7 +15,7 @@ from psycopg.types.json import Jsonb
 
 from app import budget, db
 
-ACTIVE = ("queued", "running", "submitted")
+ACTIVE = ("queued", "running", "submitted", "ambiguous")   # an ambiguous job keeps its group waiting until a person resolves it
 
 
 def _dumps(obj) -> str:
@@ -98,6 +98,62 @@ def mark_submitted(job_id, vendor_request_id: str, conn=None) -> bool:
         return row is not None
 
 
+def guard_on() -> bool:
+    from app.media.providers import setting
+
+    return bool(setting("ambiguous_submission_guard"))
+
+
+def mark_submit_started(job_id) -> None:
+    """Committed on its own just before a paid request leaves the worker. If the worker then dies without recording the vendor's request id, the stale
+    job is parked as 'ambiguous' instead of being sent again (requeue_stale_running)."""
+    if guard_on():
+        with _use(None) as c:
+            c.execute("update jobs set submit_started_at = now() where id = %s and status = 'running'", (job_id,))
+
+
+def park_ambiguous(job_id, error: str, conn=None) -> bool:
+    """running -> ambiguous. The estimate charged at claim stays charged (the vendor may be billing it); a person decides. Alerts the owner and admins."""
+    from app import alerts
+    from app.models.enums import AlertKind
+
+    with _use(conn) as c:
+        job = c.execute("update jobs set status = 'ambiguous', error = %s, locked_by = null, locked_at = null where id = %s and status = 'running' returning *",
+                        (error[:2000], job_id)).fetchone()
+        if job is None:
+            return False
+        if job["series_id"]:
+            owner = c.execute("select owner_id, title from series where id = %s", (job["series_id"],)).fetchone()
+            alerts.notify([owner["owner_id"], *alerts.admin_ids(c)], AlertKind.job_ambiguous,
+                          f"A {job['kind']} submission's outcome is unknown; it was not sent again. Check the vendor, then resubmit or mark it failed.",
+                          f"/productions/{job['series_id']}#ambiguous", job["series_id"], conn=c)
+        touch_series(c, job["series_id"])
+        return True
+
+
+def resolve_ambiguous(job_id, action: str, user_id, conn=None) -> bool:
+    """A person's decision on an ambiguous job: 'resubmit' (queued again, accepting a possible double charge; charged again at claim) or 'fail'."""
+    from app import audit
+
+    if action not in ("resubmit", "fail"):
+        raise ValueError("action must be resubmit or fail")
+    with _use(conn) as c:
+        job = c.execute("select * from jobs where id = %s and status = 'ambiguous' for update", (job_id,)).fetchone()
+        if job is None:
+            return False
+        if action == "resubmit":
+            c.execute("update jobs set status = 'queued', submit_started_at = null, error = null where id = %s", (job_id,))
+            if job["budget_class"] == "video":
+                budget.adjust_spent(c, job, -Decimal(job["estimated_cost"]))   # charged again when it is claimed
+        else:
+            c.execute("update jobs set status = 'failed', finished_at = now() where id = %s", (job_id,))
+            if job["budget_class"] == "video":
+                budget.adjust_spent(c, job, -Decimal(job["estimated_cost"]))
+        audit.log(c, user_id, f"job.ambiguous_{action}", job["series_id"], {"job_id": str(job_id), "kind": job["kind"], "vendor": job["vendor"]})
+        touch_series(c, job["series_id"])
+        return True
+
+
 def succeed(job_id, result: dict | None, conn=None) -> bool:
     """Running -> succeeded. Writes cost_log rows and adjusts the budget. False if the job is no
     longer running (for example it was cancelled while the handler worked)."""
@@ -127,7 +183,7 @@ def succeed(job_id, result: dict | None, conn=None) -> bool:
 def fail(job_id, error: str, conn=None) -> bool:
     """Running or submitted -> failed. The next attempt is created by the repair logic, not here."""
     with _use(conn) as c:
-        job = c.execute("select * from jobs where id = %s and status in ('running','submitted') for update", (job_id,)).fetchone()
+        job = c.execute("select * from jobs where id = %s and status in ('running','submitted','ambiguous') for update", (job_id,)).fetchone()
         if job is None:
             return False
         c.execute(
@@ -159,8 +215,14 @@ def vendor_failed(job_id, error: str, conn=None) -> bool:
 
 def requeue_stale_running(minutes: int = 15, conn=None) -> int:
     """A job 'running' with locked_at older than `minutes` belongs to a dead worker: back to queued.
-    A video job in phase 'submit' is refunded its estimate, because it is charged again on re-claim."""
+    A video job in phase 'submit' is refunded its estimate, because it is charged again on re-claim.
+    A job that had started a paid submission (submit_started_at) without recording the vendor's id is parked as 'ambiguous' instead (not counted)."""
     with _use(conn) as c:
+        for job in c.execute(
+            "select id from jobs where status = 'running' and locked_at < now() - make_interval(mins => %s)"
+            " and phase = 'submit' and submit_started_at is not null and vendor_request_id is null", (minutes,),
+        ).fetchall():
+            park_ambiguous(job["id"], "the worker stopped after sending this paid request and before recording the vendor's answer: it may be generating and charged", conn=c)
         rows = c.execute(
             "update jobs set status = 'queued', locked_by = null, locked_at = null"
             " where status = 'running' and locked_at < now() - make_interval(mins => %s) returning *",
@@ -179,7 +241,7 @@ def cancel_series_jobs(series_id, conn=None) -> int:
     with _use(conn) as c:
         n = c.execute(
             "update jobs set status = 'cancelled', finished_at = now(), locked_by = null, locked_at = null"
-            " where series_id = %s and status in ('queued','running','submitted')", (series_id,),
+            " where series_id = %s and status in ('queued','running','submitted','ambiguous')", (series_id,),
         ).rowcount
         touch_series(c, series_id)
         return n

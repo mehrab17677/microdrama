@@ -21,6 +21,14 @@
 <small class="muted"> Finished work is kept; only what is missing is run again, with a fresh set of attempts. The written reasons above are given to the model on the next try where it applies.</small></form>
 {% else %}<p><small>The owner or an admin can retry this step.</small></p>{% endif %}</section>{% endif %}
 
+{% if ambiguous %}<section class="err" id="ambiguous">
+<strong>{{ ambiguous|length }} paid submission{{ 's' if ambiguous|length > 1 }} with an unknown outcome.</strong> The request was sent but its answer was lost, so the vendor may be
+generating, and charging for, it. It was <em>not</em> sent again. Check the vendor's dashboard (fal or VOSU) first.
+<ul style="margin:.3rem 0;padding-left:1.2rem;font-size:.9rem">{% for j in ambiguous %}<li><code>{{ j.kind }}</code> on {{ j.vendor }} · {{ j.endpoint }}<br><span style="color:#8a1c1c">{{ j.error }}</span>
+{% if user.role == 'admin' %}<form method="post" action="/productions/{{ s.id }}/jobs/{{ j.id }}/resolve" style="display:flex;gap:.5rem;margin:.3rem 0">
+<button name="action" value="resubmit">Send it again (may charge twice)</button><button class="quiet" name="action" value="fail">Mark it failed</button></form>
+{% else %}<small> The admin decides.</small>{% endif %}</li>{% endfor %}</ul></section>{% endif %}
+
 <h2>Stages</h2>
 <ol id="tracker" class="stages">{% for st in progress.stages %}
 <li class="stg stg-{{ 'pending' if st.state == 'not started' else st.state }}" data-state="{{ st.state }}">

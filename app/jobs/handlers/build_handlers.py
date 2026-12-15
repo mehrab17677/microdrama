@@ -14,6 +14,7 @@ from psycopg.types.json import Jsonb
 from app import db
 from app.config import dry_run, get_config
 from app.graphs import common, work
+from app.jobs import ledger
 from app.jobs.errors import PermanentError
 from app.media import compile as media_compile, costs as media_costs, ffmpeg, providers, requests as media_requests, subtitles
 from app.media.routing import method_tier, needs_lipsync, shot_model_key
@@ -366,7 +367,9 @@ class VideoClip:
             try:
                 if job["vendor"] == "higgsfield":
                     return higgsfield.submit(job["endpoint"], media_requests.resolve_keys(req["arguments"]), idempotency_key=str(job["id"]))
-                return vosu.submit(media_requests.resolve_keys(req["arguments"]))   # a lost answer raises SubmitUncertain: never failed over
+                args = media_requests.resolve_keys(req["arguments"])
+                ledger.mark_submit_started(job["id"])
+                return vosu.submit(args)   # a lost answer raises SubmitUncertain (ambiguous): never failed over
             except (higgsfield.OutOfCredit, higgsfield.Unavailable, higgsfield.ModelUnavailable,
                     vosu.OutOfCredit, vosu.Unavailable, vosu.ModelUnavailable, vosu_auth.NotSignedIn) as exc:
                 fo = req.get("failover")
@@ -376,8 +379,12 @@ class VideoClip:
                 db.execute("update jobs set vendor = 'fal', endpoint = %s, request = request || %s where id = %s",
                            (fo["endpoint"], Jsonb({"vendor": "fal", "endpoint": fo["endpoint"], "arguments": fo["arguments"], "model_key": fo["model_key"],
                                                   "failed_over": str(exc)[:300]}), job["id"]))
-                return falmedia.submit(fo["endpoint"], media_requests.resolve_keys(fo["arguments"]))
-        return falmedia.submit(job["endpoint"], media_requests.resolve_keys(req["arguments"]))
+                args = media_requests.resolve_keys(fo["arguments"])
+                ledger.mark_submit_started(job["id"])
+                return falmedia.submit(fo["endpoint"], args)
+        args = media_requests.resolve_keys(req["arguments"])
+        ledger.mark_submit_started(job["id"])
+        return falmedia.submit(job["endpoint"], args)
 
     @staticmethod
     def finalize(job):
@@ -424,7 +431,9 @@ class Lipsync:
         else:
             falmedia.check_lipsync_limits(video_seconds=probe["duration"], video_bytes=probe["bytes"], width=probe["width"], height=probe["height"],
                                           audio_seconds=info["seconds"], audio_bytes=info["bytes"])
-        return falmedia.submit(job["endpoint"], media_requests.resolve_keys(job["request"]["arguments"]))
+        args = media_requests.resolve_keys(job["request"]["arguments"])
+        ledger.mark_submit_started(job["id"])
+        return falmedia.submit(job["endpoint"], args)
 
     @staticmethod
     def finalize(job):

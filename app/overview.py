@@ -57,7 +57,7 @@ def stage_jobs(series_id) -> dict[str, dict]:
             continue
         bucket = out[stage]
         bucket["total"] += r["n"]
-        bucket["done" if r["status"] == "succeeded" else "failed" if r["status"] == "failed" else "active"] += r["n"]
+        bucket["done" if r["status"] == "succeeded" else "failed" if r["status"] in ("failed", "ambiguous") else "active"] += r["n"]
     return out
 
 

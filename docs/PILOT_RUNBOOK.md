@@ -14,6 +14,11 @@ Happy Wan and MAGI-2 render on VOSU. Once per deployment: set `VOSU_TOKEN_KEY` (
 run `python -m scripts.vosu_login` and approve the link and code in a browser signed in to VOSU, then check the `vosu` line of `python -m scripts.preflight`
 (signed in, both models offered, balance). Without a sign-in every Happy Wan and MAGI-2 clip fails over to fal (Kling V3 Pro, dearer). Details: `docs/VOSU.md`.
 
+## If a job shows an unknown outcome
+A paid submission whose answer was lost is parked as **ambiguous** (production page, red box; an alert goes to the owner and the admin). It is never resent
+automatically. Look in the vendor's dashboard (fal requests, or the VOSU library folder `microdrama`) for a request at that time: if it exists, mark the job
+failed and let the step's next attempt run, or wait for it; if nothing was received, resend it. Resending may charge twice.
+
 ## 1. Vendor smoke (about $2 in total)
 `DRY_RUN=0 python scripts/smoke_vendors.py --out ./smoke --yes-spend --steps embeddings,image,nanobanana,kling,seedance,avatar,lipsync,latentsync,speech,music`
 Record in `docs/VENDOR_NOTES.md`: output resolution and frame rate of each video model, which image size mode worked, whether Bengali speech came back with word timings, any parameter that differed.

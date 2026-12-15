@@ -13,9 +13,9 @@ from pathlib import Path
 import httpx
 
 from app.config import dry_run, get_config, get_settings
-from app.jobs.errors import PermanentError
+from app.jobs.errors import AmbiguousSubmit, PermanentError, TransientError
 from app.vendors import fixtures
-from app.vendors.errors import map_exception
+from app.vendors.errors import classify_status, map_exception
 
 # Seedance 1.5 Pro (fal-ai/bytedance/seedance/v1.5/pro/image-to-video) was REMOVED from fal on 11 Nov 2026 and is no longer used.
 SEEDANCE2_I2V = "bytedance/seedance-2.0/image-to-video"   # the fallback for tiers A, B2 and C (480p/720p/1080p, 4 to 15 s, audio is included in the price)
@@ -96,17 +96,43 @@ def check_lipsync_limits(*, video_seconds: float, video_bytes: int, width: int, 
 
 # ---------- queue ----------
 
+QUEUE_URL = "https://queue.fal.run/"
+SUBMIT_TIMEOUT = httpx.Timeout(120.0, connect=15.0)
+
+
 def submit(endpoint_id: str, arguments: dict) -> str:
-    """Submit a job and return fal's request id."""
+    """Submit a job to fal's queue and return fal's request id: ONE POST, never repeated here.
+
+    fal_client.submit (1.0.3) retries the POST up to 10 times on any timeout, dropped connection or HTTP 408/409/429, so a lost answer could become a
+    second paid request inside the library. The queue API it calls is plain JSON (POST https://queue.fal.run/{endpoint}[?fal_webhook=...] with
+    `Authorization: Key FAL_KEY`, answer {request_id, status_url, response_url, cancel_url}; read from fal_client's source, 15 Dec 2026), so the
+    app sends it once itself. A refused connection was never sent (TransientError: retried). A timeout or dropped answer after sending is
+    AmbiguousSubmit (the worker parks the job for a person). 429 and fal's ingress 502/503/504 are transient; other errors map as before."""
     if dry_run():
         return "dry-" + uuid.uuid4().hex
-    import fal_client
-
+    url = QUEUE_URL + endpoint_id.lstrip("/")
+    hook = webhook_url()
+    headers = {"Content-Type": "application/json", "Accept": "application/json"}
+    key = os.environ.get("FAL_KEY")
+    if key:                          # with the key held by a proxy the proxy adds the header
+        headers["Authorization"] = f"Key {key}"
     try:
-        handle = fal_client.submit(endpoint_id, arguments=arguments, webhook_url=webhook_url())
-    except Exception as exc:  # noqa: BLE001
-        raise map_exception(exc) from exc
-    return handle.request_id
+        resp = httpx.post(url, json=arguments, params={"fal_webhook": hook} if hook else None, headers=headers, timeout=SUBMIT_TIMEOUT)
+    except (httpx.ConnectError, httpx.ConnectTimeout) as exc:
+        raise TransientError(f"fal: {type(exc).__name__} before sending {endpoint_id}") from exc
+    except (httpx.ReadTimeout, httpx.WriteTimeout, httpx.ReadError, httpx.WriteError, httpx.RemoteProtocolError) as exc:   # sent, answer lost: fal takes no idempotency key
+        raise AmbiguousSubmit(f"fal: {type(exc).__name__} after sending {endpoint_id}: the request may be running and charged") from exc
+    if resp.status_code == 429 or resp.status_code in (502, 503, 504):
+        raise TransientError(f"fal HTTP {resp.status_code} for {endpoint_id}: not queued")
+    if resp.status_code >= 500:
+        raise AmbiguousSubmit(f"fal HTTP {resp.status_code} after sending {endpoint_id}: the request may have been queued")
+    err = classify_status(resp.status_code, resp.text if resp.status_code >= 400 else "")
+    if err:
+        raise err
+    try:
+        return resp.json()["request_id"]
+    except (ValueError, KeyError, TypeError):
+        raise AmbiguousSubmit(f"fal accepted {endpoint_id} (HTTP {resp.status_code}) but its answer has no request_id: {resp.text[:200]}") from None
 
 
 def poll_status(job: dict) -> tuple[str, object]:

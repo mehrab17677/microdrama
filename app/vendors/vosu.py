@@ -14,7 +14,7 @@ import uuid
 import httpx
 
 from app.config import dry_run, get_config
-from app.jobs.errors import PermanentError, TransientError
+from app.jobs.errors import AmbiguousSubmit, PermanentError, TransientError
 from app.vendors import fixtures, vosu_auth
 
 MCP_URL = "https://vosu.ai/mcp"
@@ -47,7 +47,7 @@ class NoReply(TransientError):
     is unknown (it may be running and charged), so `submit` turns it into SubmitUncertain instead of retrying."""
 
 
-class SubmitUncertain(PermanentError):
+class SubmitUncertain(AmbiguousSubmit):
     """A generation request was sent and its answer was lost: VOSU may have accepted and charged it. Never fail over or resubmit blindly."""
 
 

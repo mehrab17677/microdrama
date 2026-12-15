@@ -77,6 +77,8 @@ CONFIG_DEFAULTS: dict[str, tuple[object, str]] = {
     "pilot_quality": ("draft", "draft: pilot clips render at lower quality (720p) for the Gate 4 approval, then the pilot is rendered again at full quality after approval; final: pilot at full quality"),
     "pilot_draft_resolution": ("720p", "Resolution of a draft clip (Happy Wan, Seedance 2.0, and MAGI-2 on VOSU; MAGI-2 on Higgsfield has only 1080p, so its pilot clips there are final). Lip-sync needs at least 720 px on both sides, so do not go lower than 720p"),
     "max_attempts": (3, "Attempts per failed work item"),
+    "ambiguous_submission_guard": (True, "Never resend a paid video or lip-sync submission whose outcome is unknown (worker died after sending it, or the answer was lost) to a "
+                                         "vendor that cannot recognise a repeat (fal, VOSU): park the job as 'ambiguous' for a person instead. Higgsfield takes an idempotency key and is not affected"),
     "lipsync_fallback": ("latentsync", "Lip-sync engine for the first redo and after Kling refuses a clip: latentsync, or none to keep Kling only"),
     "timing": ({"pad_head": 0.25, "pad_tail": 0.35, "line_gap": 0.30}, "Seconds"),
     "qa_thresholds": (
