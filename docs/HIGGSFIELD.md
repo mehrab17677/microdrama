@@ -1,5 +1,8 @@
 # Video on Higgsfield, and the lower-quality pilot
 
+> **15 Dec 2026: Happy Wan and MAGI-2 now render on VOSU by default (`docs/VOSU.md`).** Higgsfield keeps Seedance 2.0 (the fallback and brand shots) and can
+> run Happy Wan and MAGI-2 again by setting them to `higgsfield` in `video_vendors`. The MAGI-2 one-at-a-time cap is now the key `higgsfield:magi_2`.
+
 From 23 Nov 2026 the video models for tier A, tiers B2 and C, the fallback and the brand shots run on **Higgsfield**. On 10 Dec 2026 **Happy Wan replaced Kling 4.0 (tier A) and MAGI-2 replaced Kling 3.0 Pro (tiers B2 and C)**; both stay on Higgsfield. fal keeps the talking-head avatar (tier B1), both lip-sync engines, the images
 and the embeddings. Everything is a setting: any model can go back to fal without a code change.
 

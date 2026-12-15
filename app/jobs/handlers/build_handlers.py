@@ -22,7 +22,7 @@ from app.qa import face
 from app import placement
 from app.stages import brand as brand_stage, look, shots as shots_stage, speech as speech_stage, story
 from app.stages.ingest import _cost_rows
-from app.vendors import eleven, falmedia, higgsfield, images, llm, storage
+from app.vendors import eleven, falmedia, higgsfield, images, llm, storage, vosu, vosu_auth
 
 log = logging.getLogger(__name__)
 
@@ -361,14 +361,18 @@ class VideoClip:
         shot = _shot(job)
         if method_tier(shot["tier"], shot["fallback_used"], shot["line_count"]) == "B1":   # the avatar endpoint takes the audio: its length is the planned length
             build_and_store_shot_audio(sid, shot, float(shot["planned_duration"]))
-        if job.get("vendor") == "higgsfield":
+        if job.get("vendor") in ("higgsfield", "vosu"):
+            name = "Higgsfield" if job["vendor"] == "higgsfield" else "VOSU"
             try:
-                return higgsfield.submit(job["endpoint"], media_requests.resolve_keys(req["arguments"]), idempotency_key=str(job["id"]))
-            except (higgsfield.OutOfCredit, higgsfield.Unavailable, higgsfield.ModelUnavailable) as exc:
+                if job["vendor"] == "higgsfield":
+                    return higgsfield.submit(job["endpoint"], media_requests.resolve_keys(req["arguments"]), idempotency_key=str(job["id"]))
+                return vosu.submit(media_requests.resolve_keys(req["arguments"]))   # a lost answer raises SubmitUncertain: never failed over
+            except (higgsfield.OutOfCredit, higgsfield.Unavailable, higgsfield.ModelUnavailable,
+                    vosu.OutOfCredit, vosu.Unavailable, vosu.ModelUnavailable, vosu_auth.NotSignedIn) as exc:
                 fo = req.get("failover")
                 if not fo or not providers.failover_enabled():
                     raise
-                log.warning("Higgsfield refused clip job %s (%s): rendering it on fal instead", job["id"], exc)
+                log.warning("%s refused clip job %s (%s): rendering it on fal instead", name, job["id"], exc)
                 db.execute("update jobs set vendor = 'fal', endpoint = %s, request = request || %s where id = %s",
                            (fo["endpoint"], Jsonb({"vendor": "fal", "endpoint": fo["endpoint"], "arguments": fo["arguments"], "model_key": fo["model_key"],
                                                   "failed_over": str(exc)[:300]}), job["id"]))

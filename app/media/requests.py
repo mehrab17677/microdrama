@@ -8,7 +8,7 @@ import hashlib
 
 from app.media import providers
 from app.media.routing import MODEL_KEY_BY_TIER
-from app.vendors import falmedia, higgsfield, storage
+from app.vendors import falmedia, higgsfield, storage, vosu
 
 _KEY_TO_URL = {"image_key": "image_url", "start_image_key": "start_image_url", "audio_key": "audio_url", "video_key": "video_url"}
 
@@ -46,9 +46,22 @@ def _hf_clip(model_key: str, shot: dict, prompt: str, quality: str) -> dict:
         "generate_audio": shot["line_count"] == 0}}
 
 
+def _vosu_clip(model_key: str, shot: dict, prompt: str, quality: str) -> dict:
+    """The VOSU request for a clip: the arguments of the MCP tool generate_video_model (checked with model_options and two test clips, 15 Dec 2026).
+    image_url is the start frame (VOSU maps it to the model's own key: start_image_url for Happy Wan, image_url for MAGI-2). With a start
+    image both models keep the image's 9:16 shape. Happy Wan always makes sound and has no switch; MAGI-2 takes options.generate_audio."""
+    vosu_id = vosu.model_ids()[model_key]
+    limit = 15000 if model_key == "magi_2" else 20000
+    args = {"model": vosu_id, "prompt": prompt[:limit], "image_key": shot["keyframe_r2_key"], "duration": int(shot["render_duration"]),
+            "aspect_ratio": "9:16", "resolution": providers.draft_resolution() if quality == "draft" else "1080p"}
+    if model_key == "magi_2":
+        args["options"] = {"generate_audio": shot["line_count"] == 0}
+    return {"endpoint": f"vosu/{vosu_id}", "model_key": model_key, "quality": quality, "arguments": args}
+
+
 def video_request(tier: str, shot: dict, prompt: str, camera_fixed: bool, shot_audio_key: str | None = None, *, vendor: str = "fal", quality: str = "final") -> dict:
     """shot: {id, keyframe_r2_key, render_duration, attempts, line_count}. Returns {endpoint, arguments, model_key, vendor, quality, failover}.
-    `failover` is the same clip as a fal request when the vendor is Higgsfield (used if Higgsfield has no credit or is down), else None."""
+    `failover` is the same clip as a fal request when the vendor is Higgsfield or VOSU (used if it has no credit, no sign-in or is down), else None."""
     if camera_fixed and "camera" not in prompt.lower():   # none of these models has a camera-lock switch: say it in the prompt
         prompt = prompt.rstrip() + " The camera does not move."
     if tier == "B1":
@@ -61,6 +74,9 @@ def video_request(tier: str, shot: dict, prompt: str, camera_fixed: bool, shot_a
     if vendor == "higgsfield":
         req = _hf_clip(model_key, shot, prompt, quality)
         return {**req, "vendor": "higgsfield", "quality": req.get("quality", quality), "failover": {k: fal_req[k] for k in ("endpoint", "arguments", "model_key")}}
+    if vendor == "vosu" and model_key in vosu.model_ids():
+        req = _vosu_clip(model_key, shot, prompt, quality)
+        return {**req, "vendor": "vosu", "failover": {k: fal_req[k] for k in ("endpoint", "arguments", "model_key")}}
     return {**fal_req, "vendor": "fal", "quality": quality, "failover": None}
 
 

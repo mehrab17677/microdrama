@@ -16,6 +16,7 @@ from app.vendors import eleven, falmedia, images
 
 ANTHROPIC, OPENAI, ELEVEN, FAL, LOCAL = Vendor.anthropic, Vendor.openai, Vendor.elevenlabs, Vendor.fal, Vendor.local
 HIGGSFIELD = Vendor.higgsfield
+VOSU = Vendor.vosu
 
 
 def _fb(shot: dict) -> dict:
@@ -355,7 +356,7 @@ def _brand_clip_item(sid, s, prompt: dict, audio_key: str) -> WorkItem:
 
 
 def _clip_vendor(vendor: str) -> Vendor:
-    return {"higgsfield": HIGGSFIELD, "fal": FAL}[vendor]
+    return {"higgsfield": HIGGSFIELD, "vosu": VOSU, "fal": FAL}[vendor]
 
 
 def _clip_payload(s, tier: str, req: dict, audio_key: str, brand: str | None = None) -> dict:

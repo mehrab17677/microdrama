@@ -293,6 +293,35 @@ def check_higgsfield() -> Result:
     return OK, "key accepted (free estimate call); the balance is checked by the smoke test"
 
 
+def check_vosu() -> Result:
+    """VOSU renders the video models set to it in config video_vendors (Happy Wan and MAGI-2 by default). Checks the stored sign-in (refreshed if
+    needed), that both configured model ids are offered, and shows the balance (MCP tools check_balance and model_options; nothing is generated)."""
+    from app.media import providers
+    from app.vendors import vosu, vosu_auth
+
+    try:
+        models = {m: i for m, i in (providers.setting("vosu_models") or {}).items() if providers.setting("video_vendors").get(m) == providers.VOSU}
+    except Exception:  # noqa: BLE001 - no config table yet: the config check reports it
+        models = {"happy_wan": "happy-wan", "magi_2": "magi-2"}
+    if not models:
+        return SKIP, "not used: no video model is set to vosu (config video_vendors)"
+    try:
+        vosu_auth.access_token()
+    except vosu_auth.NotSignedIn as exc:
+        return FAIL, f"{exc} (until then those clips fail over to fal)"
+    missing = []
+    for model_key, vosu_id in models.items():
+        try:
+            vosu.call_tool("model_options", {"kind": "video", "model": vosu_id, "with_image": True})
+        except vosu.ToolError:
+            missing.append(f"{model_key} ({vosu_id})")
+    balance = vosu.call_tool("check_balance", {})
+    credits = balance.get("creditsAvailable", balance.get("text", "?"))
+    if missing:
+        return FAIL, f"VOSU does not offer {', '.join(missing)} (those clips would fail over to fal); balance {credits} credits"
+    return OK, f"signed in; {', '.join(models.values())} offered; balance {credits} credits"
+
+
 CORE: list[tuple[str, Callable[[], Result]]] = [
     ("database", check_database),
     ("config", check_config_seeded),
@@ -308,6 +337,7 @@ VENDOR: list[tuple[str, Callable[[], Result]]] = [
     ("elevenlabs", check_elevenlabs),
     ("fal", check_fal),
     ("higgsfield", check_higgsfield),
+    ("vosu", check_vosu),
 ]
 
 

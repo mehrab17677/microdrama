@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from app.media import providers
 from app.media.routing import MODEL_KEY_BY_TIER, method_tier, needs_lipsync
-from app.vendors import falmedia, higgsfield
+from app.vendors import falmedia, higgsfield, vosu
 
 
 def clip_price(model_key: str, *, duration: float, audio: bool = False, quality: str = "final", vendor: str | None = None) -> float:
@@ -11,6 +11,8 @@ def clip_price(model_key: str, *, duration: float, audio: bool = False, quality:
     vendor = vendor or providers.video_vendor(model_key)
     if vendor == "higgsfield" and model_key in higgsfield.ENDPOINT_BY_MODEL_KEY:
         return higgsfield.estimate_cost(model_key, duration=duration, audio=audio, quality=quality)
+    if vendor == "vosu" and model_key in vosu.model_ids():
+        return vosu.estimate_cost(model_key, duration=duration, quality=quality)
     if model_key in ("happy_wan", "magi_2"):   # fal has neither here: the failover model is Kling V3 Pro (sound on only when nobody speaks)
         model_key = "kling_v3_pro"
     return falmedia.estimate_cost(model_key, duration=duration, audio=audio)

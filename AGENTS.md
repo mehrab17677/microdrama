@@ -24,7 +24,8 @@ Built for the Toffee team. Owner/operator: one person plus a small team (max 5 a
 | Vendor | Used for |
 |---|---|
 | Anthropic | Every language-model role (story, scripts, shot lists, prompts, vision QA, copy) through LangChain `init_chat_model` |
-| Higgsfield | Video: Happy Wan (tier A), MAGI-2 (tiers B2, C), Seedance 2.0 (fallback and brand shots) |
+| VOSU | Video: Happy Wan (tier A), MAGI-2 (tiers B2, C), through VOSU's OAuth-protected MCP server (no API key; see `docs/VOSU.md`) |
+| Higgsfield | Video: Seedance 2.0 (fallback and brand shots); can also run Happy Wan and MAGI-2 (`video_vendors`) |
 | fal | Images (GPT Image 2.5 Flare, Nano Banana Pro), embeddings (text-embedding-3-small route), Kling Avatar v2 Pro (tier B1), Kling LipSync, LatentSync, video failover |
 | ElevenLabs | Voice design, speech (`eleven_v3`), music, ambience/sound effects, speech-to-text |
 | OpenAI | Optional only (if `image_provider`, `embedding_provider` or an LLM role is set to openai) |
@@ -71,7 +72,7 @@ One Docker image, several process types, one Postgres, one R2 bucket (`docker-co
 | `web` | `uvicorn app.web.main:app` | pages, gates, feedback, SSE events, fal webhook. Writes `graph_commands`; **never runs the graph or calls a paid API** |
 | `worker` (x2) | `python -m app.jobs.worker` | claims jobs (`app/jobs/queue.py`, `SKIP LOCKED`), runs handlers, threads = `WORKER_CONCURRENCY` |
 | `runner` | `python -m app.graphs.runner` | runs the LangGraph production graph; turns finished job groups into resume commands |
-| `poller` | `python -m app.jobs.poller` | every 20 s: polls submitted video jobs (fal and Higgsfield), times out stale ones, requeues dead workers' jobs, gate reminders |
+| `poller` | `python -m app.jobs.poller` | every 20 s: polls submitted video jobs (fal, Higgsfield and VOSU), times out stale ones, requeues dead workers' jobs, gate reminders |
 | `retention` | `python -m scripts.retention` daily | deletes raw and failed clips older than `raw_retention_days` |
 | `caddy` | caddy:2 | HTTPS for `PUBLIC_HOST` |
 
@@ -133,12 +134,13 @@ app/
     durations.py       planned vs render durations, tier minimums, runtime fitting
     ffmpeg.py compile.py subtitles.py review.py   probing, shot audio, compile, ASS captions, review images
   qa/                  face.py (YuNet + SFace, thread-locked), vision.py, shot.py, episode.py, lipsync.py (scorer protocol; NullScorer), repair.py, brand.py
-  vendors/             llm.py, images.py, eleven.py, falmedia.py, falwebhook.py, higgsfield.py, storage.py, errors.py, fixtures.py,
+  vendors/             llm.py, images.py, eleven.py, falmedia.py, falwebhook.py, higgsfield.py, vosu.py (MCP client), vosu_auth.py (OAuth sign-in, encrypted tokens),
+                       storage.py, errors.py, fixtures.py,
                        local_images.py / local_embeddings.py / local_voice.py (test-only open-source stand-ins)
   web/                 main.py, auth.py (argon2, sessions), deps.py, templating.py, routes/*.py, templates/*.html
-migrations/            0001_init.sql ... 0004_retry_command.sql
+migrations/            0001_init.sql ... 0008_vendor_tokens.sql
 scripts/               migrate, seed_config, preflight, create_admin, reset_password, smoke_vendors, smoke_story, smoke_look,
-                       retention, retire_rules, reembed_library, make_fixtures, dev_postgres.sh, set_secret.sh, live_story.sh,
+                       retention, retire_rules, reembed_library, make_fixtures, dev_postgres.sh, set_secret.sh, live_story.sh, vosu_login, vosu_check,
                        gcp_create_vm.sh, vm_bootstrap.sh
 tests/                 conftest.py (DRY_RUN=1, test DB), helpers.py (in-process simulation), test_*.py, fixtures/
 docs/                  see section 19
@@ -154,7 +156,7 @@ models/                OpenCV face model files (YuNet 2026may, SFace 2021dec)
 (masters, packs, lineup; face vectors), `sets`, `wardrobe_items`, `pronunciations`, `placements`, `episodes`, `dialogue_lines` (audio, timings),
 `camera_setups` (+ embedding, counters, `avoid_models`), `shots` (tier, status, attempts, fallback_used, keyframe/raw/final clip keys, `spec` jsonb),
 `edit_entries` (shot positions in each cut), `jobs`, `graph_commands`, `budgets`, `cost_log`, `qa_results`, `learned_rules` (+ embedding, hits, wins),
-`gate_decisions`, `feedback_items`, plus LangGraph's checkpoint tables and `schema_migrations`.
+`gate_decisions`, `feedback_items`, `vendor_tokens` (VOSU's OAuth token set, Fernet-encrypted with `VOSU_TOKEN_KEY`), plus LangGraph's checkpoint tables and `schema_migrations`.
 
 R2 keys follow `series/<series id>/...` (for example `series/<id>/episodes/NN/shots/<idx>/raw_a<attempt>[_draft].mp4`, `series/<id>/delivery/master.mp4`).
 The database stores keys, never URLs.
@@ -199,8 +201,8 @@ Shot status: planned -> keyframe_ready -> rendering -> rendered -> syncing -> re
 - **Claiming** respects `vendor_concurrency` per vendor (a limit of 0 pauses a vendor) and, for `budget_class = video` jobs in the submit phase, the budget.
 - **Budget** (`app/budget.py`): one row per series and batch, created when clips are first enqueued (planned cost of one attempt of every clip and lip-sync).
   Estimates are charged at claim; spend over 100% alerts; over 125% (plus approved extra) holds the series (`held_budget`) until the owner approves more.
-- **Async completion**: fal webhooks (`POST /webhooks/fal`, Ed25519 verified) or the poller; Higgsfield is poll-only. Both move the job to phase `finalize`.
-  `fal_timeout_minutes` applies to both vendors.
+- **Async completion**: fal webhooks (`POST /webhooks/fal`, Ed25519 verified) or the poller; Higgsfield and VOSU are poll-only. All move the job to phase `finalize`.
+  `fal_timeout_minutes` applies to every vendor.
 
 ---
 
@@ -231,24 +233,25 @@ Shot type -> tier (`app/media/routing.py`): non_speaking=A, speaking_closeup=B1,
 
 | Tier | Model key | Default vendor / endpoint | Notes |
 |---|---|---|---|
-| A | `happy_wan` | Higgsfield `alibaba/happy-wan/image-to-video` | 2 to 45 s, 480p/720p/1080p, `generate_audio` off when the shot speaks; no seed field |
+| A | `happy_wan` | VOSU `happy-wan` (MCP tool `generate_video_model`); Higgsfield `alibaba/happy-wan/image-to-video` if set | 2 to 45 s, 480p/720p/1080p; on VOSU it always makes sound (no switch) |
 | B1 | `kling_avatar_v2_pro` | fal `fal-ai/kling-video/ai-avatar/v2/pro` | audio-driven talking head; never a draft |
-| B2, C | `magi_2` | Higgsfield `sand/magi-2/image-to-video` | 4 to 30 s, **1080p only** (no draft tier), `aspect_ratio` must be sent (default 16:9), `generate_audio` off when the shot speaks (lip-synced afterwards); **one generation at a time per account** (`model_concurrency`) |
+| B2, C | `magi_2` | VOSU `magi-2`; Higgsfield `sand/magi-2/image-to-video` if set | VOSU: 4 to 15 s, 720p/1080p, keeps the start image's shape, `options.generate_audio` off when the shot speaks (lip-synced afterwards), no concurrency limit. Higgsfield: 4 to 30 s, 1080p only, **one generation at a time per account** (`model_concurrency` `higgsfield:magi_2`) |
 | S (fallback after two failed attempts of A, B2, C) | `seedance_2_0_i2v` | Higgsfield `bytedance/seedance-2.0/image-to-video` | B1's fallback is the B2 method |
 | Brand shots (A or B2 slots) | `seedance_2_0_ref` | Higgsfield `bytedance/seedance-2.0/reference-to-video` | keyframe + real product photos + logo; always final quality |
 | INSERT | none | local ffmpeg from the set plate | |
 
 - Lip-sync (fal): Kling LipSync first; LatentSync (`lipsync_fallback`) for the redo after a failed check or after Kling refuses.
 - **Model keys name the model, not the host**, so learned rules and camera counters carry over between vendors. The vendor is the config row `video_vendors`.
-- **Failover** (`video_failover`): if Higgsfield returns no credit (HTTP 403 `not_enough_credits`), rejects the key or is unavailable at submit, the clip is
+- **Failover** (`video_failover`): if VOSU has no sign-in, no credit, does not know the model or is down, or if Higgsfield returns no credit (HTTP 403 `not_enough_credits`), rejects the key or is unavailable at submit, the clip is
   or answers `model_unavailable` (the account has no access to the model), the clip is rendered on fal (Happy Wan and MAGI-2 both become Kling V3 Pro there, key `kling_v3_pro`);
   the job row's `vendor`, `endpoint` and `request.failed_over` are updated.
-- **Draft pilot** (`pilot_quality = draft`): pilot clips render at 720p (Happy Wan and Seedance at `pilot_draft_resolution`; MAGI-2 has 1080p only, so its pilot clips are final and are not rendered again); raw files end
+- **Draft pilot** (`pilot_quality = draft`): pilot clips render at 720p (Happy Wan, Seedance, and MAGI-2 on VOSU at `pilot_draft_resolution`; MAGI-2 on Higgsfield has 1080p only, so its pilot clips there are final and are not rendered again); raw files end
   `_draft.mp4`; Gate 4 shows a draft note and a full-quality projection; Gate 4 continue renders them again at full quality.
-- Higgsfield needs public https inputs (presigned R2 URLs); it ignores unknown fields silently, so match its documented field names exactly.
+- Higgsfield and VOSU need public https inputs (presigned R2 URLs). Higgsfield ignores unknown fields silently, so match its documented field names exactly.
+- **VOSU has no idempotency key**: a submission whose answer is lost raises `vosu.SubmitUncertain` and is never failed over or resent automatically (it may be generating and charged).
 - Compile strips every clip's own audio track; the soundtrack is the ElevenLabs speech (+ ambience, music) for speaking shots and the clip's own sound for silent ones.
 
-Prices live in `price_book.video` (fal keys and `hf_*` keys). Details: `docs/HIGGSFIELD.md`.
+Prices live in `price_book.video` (fal keys, `hf_*` keys, and `vosu_*` keys in credits per second with `vosu_credit_usd`). Details: `docs/VOSU.md`, `docs/HIGGSFIELD.md`.
 
 ---
 
@@ -327,7 +330,8 @@ llm_roles, llm_max_tokens, price_book, vendor_concurrency, video_vendors, video_
 lipsync_fallback, timing, qa_thresholds, originality_cosine_max, image_quality, master_image_quality, image_provider, embedding_provider, image_models,
 nano_banana_resolution, image_prices, image_size_mode, seedance_fps, ambience_db, fal_timeout_minutes, gate_reminder_hours, story_min_words, chunk_words,
 ingest_group_words, max_upload_mb, pilot_rework_rounds, raw_retention_days, shot_count_range, episode_count_range, dryrun_episode_count, music_model,
-sfx_model, stt_model, voice_design_model, tts_model, runtime_bounds, speech_elements (off by default), speech_dialects, model_concurrency.
+sfx_model, stt_model, voice_design_model, tts_model, runtime_bounds, speech_elements (off by default), speech_dialects, model_concurrency (`vendor:model_key`),
+vosu_models, vosu_folder.
 
 Adding a key: add it to `CONFIG_DEFAULTS` with a description, read it with a fallback to the default if older databases may lack it, run
 `python -m scripts.seed_config` on existing databases, and mention it in the relevant doc.
@@ -339,7 +343,8 @@ Adding a key: add it to `CONFIG_DEFAULTS` with a description, read it with a fal
 `DATABASE_URL` (Supabase: session pooler port 5432, never the 6543 transaction pooler), `DRY_RUN` (1 = fixtures only), `ANTHROPIC_API_KEY`
 (or `MICRODRAMA_ANTHROPIC_API_KEY`), `FAL_KEY`, `HIGGSFIELD_API_KEY` (`KEY_ID:KEY_SECRET`; `HF_KEY` also read), `ELEVENLABS_API_KEY`, `OPENAI_API_KEY` (optional),
 `R2_ACCOUNT_ID` or `R2_ENDPOINT`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, `R2_BUCKET`, `PUBLIC_BASE_URL` (fal webhooks), `PUBLIC_HOST` (Caddy),
-`SESSION_SECRET`, `WORKER_CONCURRENCY`, `MEDIA_TMP_DIR`.
+`SESSION_SECRET`, `WORKER_CONCURRENCY`, `MEDIA_TMP_DIR`, `VOSU_TOKEN_KEY` (Fernet key that encrypts VOSU's stored sign-in; `scripts/vosu_login.py --new-key`),
+`VOSU_CLIENT_ID` (optional: another URL of the VOSU client metadata document).
 Demo/test only: `LIVE_LLM_ROLES`, `IMAGE_BACKEND`, `EMBEDDING_BACKEND`, `VOICE_BACKEND`, `SKIP_PACK_KINDS`, `FAST_COMPILE`, `FFMPEG_PRESET`,
 `TEST_DATABASE_URL`, `SMOKE_PRODUCT_PHOTO`, `SMOKE_LOGO`. Where a network proxy injects keys, set the key variable to any placeholder.
 
@@ -364,7 +369,7 @@ bash scripts/dev_postgres.sh               # Postgres 16 + pgvector on localhost
 - Vendor HTTP tests use fakes (monkeypatch `httpx.request` and set `DRY_RUN=0` inside the test). Never hit a real vendor in tests.
 - Test files by area: phase0 (migrations, preflight), phase1 (auth, team), phase2 (ledger, queue, budget), phase3 (vendor clients, webhook), phase4 (library),
   phase5 (graph, gates, intake), phase6 (story), test_story_sections (three-section story review, edits, regeneration), test_speech_elements, phase7 (look), phase8 (build, compile), phase9 (QA, repair, learning), phase10 (feedback, money, pages),
-  phase11 (ad placement), phase12 (delivery, retention, concurrency), plus test_higgsfield, test_video_models, test_lipsync_fallback, test_fal_images,
+  phase11 (ad placement), phase12 (delivery, retention, concurrency), plus test_vosu, test_higgsfield, test_video_models, test_lipsync_fallback, test_fal_images,
   test_local_images, test_live_roles, test_retry, test_gate_feedback, test_ui_flows, test_hardening.
 
 ---
@@ -391,6 +396,8 @@ docs (and Higgsfield's free `POST /estimate/{model}`); add a smoke step in `scri
 - `scripts/preflight.py`: one line per check (database, config, ffmpeg, Bangla caption rendering, face models; vendors skipped in dry-run).
 - `scripts/smoke_vendors.py --out DIR --steps ... --yes-spend` (needs `DRY_RUN=0`): real-money checks per vendor; Higgsfield steps `higgsfield_estimates` (free)
   and `higgsfield_clips` (~$1.75).
+- `scripts/vosu_login.py` (one-time VOSU sign-in: a link and a code to approve in a browser; `--new-key` prints a `VOSU_TOKEN_KEY`), `scripts/vosu_check.py --out DIR [--call TOOL --args JSON]`
+  (VOSU tool list and free tool calls; spending tools need `--yes-spend`).
 - `scripts/create_admin.py`, `scripts/reset_password.py`, `scripts/set_secret.sh NAME`, `scripts/live_story.sh on|off` (demo with real story roles).
 - Staging on Google Cloud: `scripts/gcp_create_vm.sh`, `scripts/vm_bootstrap.sh`; web address `https://<ip-with-dashes>.sslip.io`. Stop the VM with
   `gcloud compute instances stop microdrama-staging --zone us-central1-a`. After pulling code: `sudo docker compose build && sudo docker compose up -d`.
@@ -404,6 +411,7 @@ docs (and Higgsfield's free `POST /estimate/{model}`); add a smoke step in `scri
 | `README.md` | overview, processes, develop |
 | `docs/DEVELOPMENT_PLAN.md` | the phase plan from the guide, verified dependencies, decisions |
 | `docs/VENDOR_NOTES.md` | every vendor fact checked, differences from the guide, per-phase decisions |
+| `docs/VOSU.md` | video on VOSU (Happy Wan, MAGI-2): MCP client, sign-in, prices, test clips |
 | `docs/HIGGSFIELD.md` | video on Higgsfield, failover, draft pilot, prices, smoke test |
 | `docs/IMAGE_MODELS.md` | image models, purposes, prices, Look-gate redo, embeddings |
 | `docs/AD_PLACEMENT.md` | brand placement design and limits |
@@ -427,6 +435,8 @@ docs (and Higgsfield's free `POST /estimate/{model}`); add a smoke step in `scri
 - Speech elements (`speech_elements.enabled`, off): the tags are checked and the mechanics tested, and an open-source model (Bark, English) performed them without reading
   the tag words aloud, but ElevenLabs `eleven_v3` has not been tried (no account yet), and nothing is verified in Bangla. Run `smoke_vendors.py --steps speech_elements` first.
 - Higgsfield list prices per output second: Happy Wan 1080p 0.20 (more than the Kling 4.0 it replaced at 0.1879), 720p 0.10; MAGI-2 1080p 0.08, sound included.
+- VOSU (15 Dec 2026): Happy Wan 1080p $0.24/s (dearer than Higgsfield), MAGI-2 1080p $0.111/s. Verified with one 4 s test clip each (1080x1920; Happy Wan 60 fps with sound,
+  MAGI-2 25 fps silent; ready in about 8 and 5 minutes). Unverified: VOSU's account concurrency limit, refresh-token lifetime, latency under load.
 
 ---
 

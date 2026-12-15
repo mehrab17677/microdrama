@@ -288,3 +288,23 @@ Read from the model pages on open.higgsfield.ai (API reference and playground). 
 - Audio tags are inline `[square brackets]` read as performance direction: `[laughs]`, `[laughs harder]`, `[starts laughing]`, `[wheezing]`, `[whispers]`, `[sighs]`, `[exhales]`, `[sarcastic]`, `[curious]`, `[excited]`, `[crying]`, `[snorts]`, `[mischievously]`, `[swallows]`, `[gulps]`, `[frustrated sigh]`, `[giggles]`, `[gasps]`, `[clears throat]`, `[pause]`, `[rushed]`, `[drawn out]`, `[worried]`, `[dismissive]`, `[sympathetic]`, `[reassuring]`, `[warmly]`, `[delighted]`; sound effects and accents (`[gunshot]`, `[applause]`, `[strong X accent]`) also exist but are not used in dialogue.
 - A tag can be read aloud as text when the voice does not match the delivery (for example a soft voice asked to `[shout]`); "choose a voice with a wide emotional range for tag-heavy scripts". Capitalisation adds emphasis; ellipses add pause and weight.
 - Unverified here: whether Bengali responds to tags, whether the with-timestamps alignment returns the bracket characters, `stability`/`voice_settings` (none are sent). See docs/SPEECH_ELEMENTS.md.
+
+## VOSU (video), 14 to 15 Dec 2026: Happy Wan and MAGI-2 move off Higgsfield
+
+- VOSU has no REST API and no API key; its programmatic interface is the OAuth-protected MCP server `https://vosu.ai/mcp` (401 without a token).
+  OAuth metadata (`https://vosu.ai/.well-known/oauth-authorization-server`): `authorization_code` (PKCE S256), `refresh_token`, device code
+  (`/oauth/device`), public clients (`token_endpoint_auth_method: none`), scopes `openid email offline_access`, dynamic registration and client id
+  metadata documents.
+- Dynamic registration refuses the device grant ("grant_types may only include authorization_code and refresh_token"); the device endpoint accepts only a
+  client id that is a URL ("client_id is not a valid URL") of a metadata document that declares `redirect_uris` ("client_id metadata declares no redirect_uris").
+  Hence `docs/vosu-client.json` (public, no secrets).
+- `tools/list`: 138 tools. Used: `generate_video_model` (required `prompt`, `duration`; `model`, `aspect_ratio`, `resolution`, `options`, `image_url`,
+  `image_urls`, `end_image_url`, `video_url`, `audio_urls`, `count`, `project`, `folder`), `get_generation_status` (`jobId` or `jobIds`), `model_options`,
+  `check_balance`. No client reference / idempotency field.
+- `model_options` (with a start image): Happy Wan `happy-wan` 2 to 45 s, 480p/720p/1080p at 1.2/2.4/4.8 credits per second, no options (always sound),
+  prompt 20,000; MAGI-2 `magi-2` 4 to 15 s, 720p/1080p/1080p-uhd at 1.14/2.226/3.0 credits per second, `generate_audio` option, prompt 15,000, image mode
+  keeps the image's shape. vosu.ai/pricing: 0.8 credits = $0.04, so one credit = $0.05.
+- Test clips (approved by the owner, 28.1 credits): see `docs/VOSU.md`. Status reply: `{"jobs": [{"jobId", "status": "processing|completed", "done",
+  "vosuUrl", "videoUrl", "imageUrl"}], "allDone"}`; the video is on `cdn.vosu.ai`.
+- Terms (vosu.ai/policy/tos, effective 7 Dec 2026): automated processes and integrations are allowed; the account owner manages their access.
+

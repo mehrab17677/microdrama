@@ -89,6 +89,7 @@ class Vendor(StrEnum):
     elevenlabs = "elevenlabs"
     fal = "fal"
     higgsfield = "higgsfield"
+    vosu = "vosu"
     local = "local"
 
 

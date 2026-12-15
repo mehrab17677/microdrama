@@ -4,10 +4,15 @@ Stop and ask the owner if: eleven_v3 does not speak Bengali; both GPT Image size
 any single step would cost more than $5 outside the pilots below.
 
 ## Before any spending
-- Credit: Anthropic; fal (images, embeddings, avatar, lip-sync, video failover); Higgsfield (Happy Wan, MAGI-2, Seedance 2.0 video; MAGI-2 runs one clip at a time per account; $25 or more added in the last 28 days gives 10 concurrent clips); ElevenLabs on a **paid plan**. OpenAI is not needed with the default settings.
+- Credit: Anthropic; fal (images, embeddings, avatar, lip-sync, video failover); VOSU (Happy Wan, MAGI-2; see step 0); Higgsfield (Seedance 2.0 video; $25 or more added in the last 28 days gives 10 concurrent clips); ElevenLabs on a **paid plan**. OpenAI is not needed with the default settings.
 - `DRY_RUN=0`, all keys set, `docker compose run --rm web python scripts/preflight.py` passes. Unset `IMAGE_BACKEND`, `EMBEDDING_BACKEND`, `VOICE_BACKEND`, `SKIP_PACK_KINDS`.
 - Re-embed the library (`python -m scripts.reembed_library` if you ingested sources with the local embedding model: the vectors from the test model are not comparable with the real ones) and redo any voice made by the local voice backend.
 - Seed the new prices and config: `python scripts/seed_config.py`.
+
+## 0. VOSU sign-in (free)
+Happy Wan and MAGI-2 render on VOSU. Once per deployment: set `VOSU_TOKEN_KEY` (`python -m scripts.vosu_login --new-key`, then `bash scripts/set_secret.sh VOSU_TOKEN_KEY`),
+run `python -m scripts.vosu_login` and approve the link and code in a browser signed in to VOSU, then check the `vosu` line of `python -m scripts.preflight`
+(signed in, both models offered, balance). Without a sign-in every Happy Wan and MAGI-2 clip fails over to fal (Kling V3 Pro, dearer). Details: `docs/VOSU.md`.
 
 ## 1. Vendor smoke (about $2 in total)
 `DRY_RUN=0 python scripts/smoke_vendors.py --out ./smoke --yes-spend --steps embeddings,image,nanobanana,kling,seedance,avatar,lipsync,latentsync,speech,music`

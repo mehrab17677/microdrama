@@ -25,6 +25,19 @@ def set_config(key, value):
     clear_config_cache()
 
 
+HIGGSFIELD_ROUTING = {"happy_wan": "higgsfield", "magi_2": "higgsfield", "seedance_2_0_i2v": "higgsfield", "seedance_2_0_ref": "higgsfield"}
+
+
+@pytest.fixture(autouse=True)
+def on_higgsfield(request):
+    """This file tests Higgsfield: since 15 Dec 2026 Happy Wan and MAGI-2 default to VOSU (tests/test_vosu.py), so a test with a database pins
+    every model to Higgsfield, as the routing was before."""
+    if "env" in request.fixturenames or "runner" in request.fixturenames:
+        request.getfixturevalue("env")
+        set_config("video_vendors", HIGGSFIELD_ROUTING)
+    yield
+
+
 # ---------------------------------------------------------------- routing and settings
 
 def test_models_by_tier(env):
@@ -47,7 +60,9 @@ def test_the_vendor_of_each_model_is_a_setting(env):
 def test_a_database_seeded_before_these_settings_uses_the_shipped_defaults(env):
     db.execute("delete from config where key in ('video_vendors', 'video_failover', 'pilot_quality', 'pilot_draft_resolution')")
     clear_config_cache()
-    assert providers.video_vendor("happy_wan") == "higgsfield" and providers.failover_enabled() and providers.pilot_quality() == "draft" and providers.draft_resolution() == "720p"
+    assert providers.video_vendor("happy_wan") == providers.video_vendor("magi_2") == "vosu"     # shipped default since 15 Dec 2026
+    assert providers.video_vendor("seedance_2_0_i2v") == "higgsfield"
+    assert providers.failover_enabled() and providers.pilot_quality() == "draft" and providers.draft_resolution() == "720p"
 
 
 def test_a_video_vendors_row_from_before_happy_wan_and_magi_2_keeps_the_choice_made_for_the_kling_model_each_replaced(env):
