@@ -1,0 +1,9 @@
+{
+  "client_id": "https://raw.githubusercontent.com/mehrab17677/microdrama/claude/loving-euler-5td32w/docs/vosu-client.json",
+  "client_name": "microdrama pipeline",
+  "client_uri": "https://github.com/mehrab17677/microdrama",
+  "grant_types": ["urn:ietf:params:oauth:grant-type:device_code", "refresh_token"],
+  "response_types": [],
+  "token_endpoint_auth_method": "none",
+  "scope": "openid email offline_access"
+}
