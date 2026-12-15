@@ -157,6 +157,8 @@ def review_story(request: Request, series_id: uuid.UUID, section: str = "", user
     if section == "cast":
         ctx.update(cast=story_sections.cast_snapshot(series_id), times_of_day=story.TIMES_OF_DAY)
         return templates.TemplateResponse(request, "review_story_cast.html", ctx)
+    from app.stages import states as states_stage
+
     view = story.bible_view(series_id)
     chars = [{"code": c.code, "name": c.name, "speaks": c.speaks} for c in (view.characters if view else [])]
     sets = [{"code": x.code, "name": x.name} for x in (view.sets if view else [])]
@@ -172,7 +174,8 @@ def review_story(request: Request, series_id: uuid.UUID, section: str = "", user
         episodes=episodes, wardrobe=wardrobe, names={c["code"]: c["name"] for c in chars}, set_names={x["code"]: x["name"] for x in sets},
         data={"episodes": [{"number": e["number"], "beat": e["beat"], "script": e["script"]} for e in episodes], "chars": chars, "sets": sets},
         originality=db.fetch_one("select passed, detail from qa_results where series_id = %s and check_name = 'originality' order by created_at desc limit 1", (series_id,)),
-        placements=db.fetch_all("select episode_number, kind, description from placements where series_id = %s order by episode_number", (series_id,)))
+        placements=db.fetch_all("select episode_number, kind, description from placements where series_id = %s order by episode_number", (series_id,)),
+        states=states_stage.all_states(series_id))
     return templates.TemplateResponse(request, "review_story_script.html", ctx)
 
 

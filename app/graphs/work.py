@@ -151,6 +151,13 @@ def outfit_items(sid, batch, rnd) -> list[WorkItem]:
     return [WorkItem(JobKind.llm_outfit_assign, ANTHROPIC, {"digest": story_sections.scripts_digest(story.load_scripts(sid))})]
 
 
+def character_state_items(sid, batch, rnd) -> list[WorkItem]:
+    """The visible character states (config character_states; nothing when it is off). Runs again only when a script changed (fingerprint in the request)."""
+    if not providers.setting("character_states"):
+        return []
+    return [WorkItem(JobKind.llm_character_state, ANTHROPIC, {"digest": story_sections.scripts_digest(story.load_scripts(sid))})]
+
+
 # ------------------------------------------------------------------ look
 
 def traits_items(sid, batch, rnd) -> list[WorkItem]:
@@ -252,7 +259,12 @@ def keyframe_cache_key(spec: dict) -> str:
     """character, outfit, emotion group, set, time of day, camera setup (guide 9.6)."""
     chars = ",".join(f"{c['code']}:{c['outfit_code']}" for c in spec.get("characters", []))
     brand = f"brand:{spec.get('placement_kind')}:{spec.get('idx')}" if spec.get("brand") else ""   # a brand shot never shares a keyframe with another shot
-    return "|".join([brand, chars, str(spec.get("emotion_group", "")), spec.get("set_code", ""), spec.get("time_of_day", ""), spec.get("camera_setup_name", "")])
+    from app.stages import states as states_stage
+
+    parts = [brand, chars, str(spec.get("emotion_group", "")), spec.get("set_code", ""), spec.get("time_of_day", ""), spec.get("camera_setup_name", "")]
+    if spec.get("states"):              # a character with an injury or wet clothes never shares a keyframe drawn without them
+        parts.append(states_stage.codes(spec["states"]))
+    return "|".join(parts)
 
 
 def keyframe_items(sid, batch, rnd) -> list[WorkItem]:

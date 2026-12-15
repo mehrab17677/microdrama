@@ -61,6 +61,16 @@ Rules:
 - `pronunciations`: every name, place and brand that a voice must say, with `spoken_as` (a respelling a voice model reads correctly).
 - Follow the beat. Do not contradict the previous episode's handoff or spoil the next episode."""
 
+PACING_RULES = """
+Pacing and continuity (keep them in every scene):
+- Each scene shows who wants what, what stands in the way, a concrete action, and how things have changed by its end. Turn thoughts into actions a camera sees.
+- Props, injuries, clothes and what a character knows never go back to an earlier state without a reason shown on screen.
+- Do not pad: no slow motion, no repeated actions, no long silent looks to fill time. If the episode is short, add story, not delay.
+- Keep an exchange together: a question and its answer, a threat and its reply belong in the same scene, back to back."""
+
+CONTINUITY_PACING = """
+Also report (as edits to the line where it shows) a prop, an injury, clothing or knowledge that goes back to an earlier state without a reason."""
+
 CONTINUITY_INSTRUCTIONS = """You are the Script Supervisor. Read every episode script in order and find continuity errors: drift in
 names, props, injuries, places, or who knows what. Return ONLY the lines that must change, as edits:
 episode number, scene index, line_index (position of the line within that scene, from 0), new_text (at most 20 words, same
@@ -336,7 +346,23 @@ def script_instructions(series: dict) -> str:
     lo, hi = runtime_range(series)
     mid = (lo + hi) / 2
     text = SCRIPT_INSTRUCTIONS.replace("75 to 90 seconds", f"{lo:.0f} to {hi:.0f} seconds").replace("Aim for about 80 seconds", f"Aim for about {mid:.0f} seconds")
+    if pacing_rules_on():
+        text += PACING_RULES
     return text + "\n\n" + speech.speech_instructions() if speech.enabled() else text
+
+
+def pacing_rules_on() -> bool:
+    """Config story_pacing_rules (off by default): pacing and continuity rules for the screenwriter and the script supervisor."""
+    from app.media.providers import setting
+
+    try:
+        return bool(setting("story_pacing_rules"))
+    except Exception:  # noqa: BLE001 - no database (prompt unit tests): off
+        return False
+
+
+def continuity_instructions() -> str:
+    return CONTINUITY_INSTRUCTIONS + (CONTINUITY_PACING if pacing_rules_on() else "")
 
 
 def validate_script(script: EpisodeScript, number: int, bible: StoryBible, language: str, runtime: tuple[float, float] = RUNTIME_RANGE) -> list[str]:

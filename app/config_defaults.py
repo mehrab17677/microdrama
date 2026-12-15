@@ -87,6 +87,11 @@ CONFIG_DEFAULTS: dict[str, tuple[object, str]] = {
                            "another seed of the same picture; a new still that leads to a pass joins the character's reference bank for later shots"),
     "repair_bank_max_refs": (2, "Most reference-bank stills added to one keyframe (per character, best pass rate first)"),
     "repair_ref_max_per_shot": (2, "Most new-reference repairs per shot"),
+    "character_states": (False, "Visible character states: after the scripts, the writer lists what a camera can see change on a character (injury, dirt, wet or torn "
+                                "clothes, a prop carried, hair) and from which scene to which; shots, keyframes and video prompts then carry the state of that moment"),
+    "face_match_state_margin": (0.05, "A keyframe of a character with a state that changes the face (an injury, a bruise) may score this much below face_match_min"),
+    "story_pacing_rules": (False, "Pacing and continuity rules for the screenwriter (wants and changes in every scene, no regressions without cause, no padding, "
+                                  "keep an exchange together) and the script supervisor (report regressions)"),
     "pipeline_lipsync": (False, "Start each speaking shot's lip-sync as soon as its raw clip arrives instead of after every clip of the step (shots in a chain always do)"),
     "ambiguous_submission_guard": (True, "Never resend a paid video or lip-sync submission whose outcome is unknown (worker died after sending it, or the answer was lost) to a "
                                          "vendor that cannot recognise a repeat (fal, VOSU): park the job as 'ambiguous' for a person instead. Higgsfield takes an idempotency key and is not affected"),

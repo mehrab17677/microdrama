@@ -231,3 +231,23 @@ class PlotCheck(BaseModel):
 
 
 OutfitAssignment.model_rebuild()
+
+
+class SceneAnchor(BaseModel):
+    episode: int
+    scene: int
+
+
+class CharacterStateOut(BaseModel):
+    character_code: str
+    code: str                    # 'S01', unique per character
+    kind: str                    # injury | dirt | wet | damage | prop | hair | other
+    description: str             # what the camera sees, at most 25 words
+    affects_face: bool
+    start: SceneAnchor
+    end: SceneAnchor | None = None   # the last scene it is visible in; None = until the end of the series
+
+
+class CharacterStatePlan(BaseModel):
+    states: list[CharacterStateOut]
+

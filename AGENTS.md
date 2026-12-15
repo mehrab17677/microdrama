@@ -113,7 +113,7 @@ app/
     errors.py          TransientError, PermanentError
     handlers/          one module per area; each lists KINDS (or a HANDLERS table)
       story_handlers.py  llm_bible (the series summary), llm_cast, llm_wardrobe (outfit catalogue), llm_regen_cast, llm_regen_beat, llm_beats, llm_placement_plan,
-                         llm_script, llm_continuity, llm_originality, llm_outfit_assign
+                         llm_script, llm_continuity, llm_originality, llm_outfit_assign, llm_character_state
       look_handlers.py   llm_trait_sheet, llm_voice_profile, llm_audio_tag, image_master, image_pack, image_set_plate, sfx_ambience, voice_design
       brand_handlers.py  llm_product_sheet
       build_handlers.py  llm_shot_list, tts_line, music_episode, llm_shot_request, image_keyframe, ffmpeg_insert, ffmpeg_compile,
@@ -138,9 +138,9 @@ app/
                        storage.py, errors.py, fixtures.py,
                        local_images.py / local_embeddings.py / local_voice.py (test-only open-source stand-ins)
   web/                 main.py, auth.py (argon2, sessions), deps.py, templating.py, routes/*.py, templates/*.html
-migrations/            0001_init.sql ... 0011_repair_refs.sql
+migrations/            0001_init.sql ... 0012_character_states.sql
 scripts/               migrate, seed_config, preflight, create_admin, reset_password, smoke_vendors, smoke_story, smoke_look,
-                       retention, retire_rules, reembed_library, make_fixtures, dev_postgres.sh, set_secret.sh, live_story.sh, vosu_login, vosu_check,
+                       retention, retire_rules, reembed_library, make_fixtures, dev_postgres.sh, set_secret.sh, live_story.sh, vosu_login, vosu_check, chain_timing,
                        gcp_create_vm.sh, vm_bootstrap.sh
 tests/                 conftest.py (DRY_RUN=1, test DB), helpers.py (in-process simulation), test_*.py, fixtures/
 docs/                  see section 19
@@ -156,13 +156,13 @@ models/                OpenCV face model files (YuNet 2026may, SFace 2021dec)
 (masters, packs, lineup, `repair_ref` bank stills with uses/passes; face vectors), `sets`, `wardrobe_items`, `pronunciations`, `placements`, `episodes`, `dialogue_lines` (audio, timings),
 `camera_setups` (+ embedding, counters, `avoid_models`), `shots` (tier, status, attempts, fallback_used, keyframe/raw/final clip keys, `spec` jsonb),
 `edit_entries` (shot positions in each cut), `jobs`, `graph_commands`, `budgets`, `cost_log`, `qa_results`, `learned_rules` (+ embedding, hits, wins),
-`gate_decisions`, `feedback_items`, `repair_log` (new-reference repairs and their outcomes), `vendor_tokens` (VOSU's OAuth token set, Fernet-encrypted with `VOSU_TOKEN_KEY`), plus LangGraph's checkpoint tables and `schema_migrations`.
+`gate_decisions`, `feedback_items`, `character_states` (visible states per character and scene range), `repair_log` (new-reference repairs and their outcomes), `vendor_tokens` (VOSU's OAuth token set, Fernet-encrypted with `VOSU_TOKEN_KEY`), plus LangGraph's checkpoint tables and `schema_migrations`.
 
 R2 keys follow `series/<series id>/...` (for example `series/<id>/episodes/NN/shots/<idx>/raw_a<attempt>[_draft].mp4`, `series/<id>/delivery/master.mp4`).
 The database stores keys, never URLs.
 
 Useful `shots.spec` keys: `brand`, `placement_kind`, `feedback_id`, `feedback_note`, `prev_keyframe`, `rendered_quality` (draft|final), `quality` (final after
-the pilot upgrade), `learn_counted`, `continues_previous` and `chain` ({pred, next, rest}; chained shots, `docs/CHAINED_SHOTS.md`). `shots.last_frame_r2_key` is the
+the pilot upgrade), `learn_counted`, `continues_previous` and `chain` ({pred, next, rest}; chained shots, `docs/CHAINED_SHOTS.md`), `states` (visible character states in the shot's scene), `repair_ref`. `shots.last_frame_r2_key` is the
 frame a chained successor starts from. Audit notes (`audit_log.action` like `note:<key>`) carry free text between steps (gate notes, repair notes, redo notes).
 
 ---
@@ -227,7 +227,8 @@ Shot status: planned (or chain_wait: a chained shot waiting for its predecessor'
   in `created_at` order under an advisory lock. Command kinds: `start`, `resume`, `retry` (restart at a node with `Command(goto=...)`).
 - **Nodes never call vendors** and keep no data in state; everything is in Postgres.
 - Story chain: `enq_bible` (summary) -> `gate2_summary` -> `enq_cast` -> `enq_wardrobe` -> `gate2_cast` -> `enq_beats` (+ `enq_placement`, `validate_beats`) -> `enq_scripts` ->
-  `enq_continuity` -> `enq_story_checks` (originality) -> `enq_outfits` -> `gate2_script` -> `enq_outfits_final` -> visual. A `regenerate` decision goes back to the step
+  `enq_continuity` -> `enq_story_checks` (originality) -> `enq_outfits` -> `enq_character_states` (config character_states) -> `gate2_script` -> `enq_outfits_final` ->
+  `enq_character_states_final` -> visual. A `regenerate` decision goes back to the step
   that rewrites the section (`enq_bible`; `enq_regen_cast`; `regen_script` -> `enq_regen_beats` / `enq_scripts`) and then to the same gate. Regeneration prompts carry the
   current version and the feedback (`story_sections.regen_block`); rows are updated in place by code, never deleted and inserted (other rows point at them).
   Tables are the source of truth for cast, sets, outfits, beats and scripts; `story_bibles` versions hold only the summary fields; `story.bible_view(sid)` assembles the prompt view.
@@ -346,7 +347,7 @@ lipsync_fallback, timing, qa_thresholds, originality_cosine_max, image_quality, 
 nano_banana_resolution, image_prices, image_size_mode, seedance_fps, ambience_db, fal_timeout_minutes, gate_reminder_hours, story_min_words, chunk_words,
 ingest_group_words, max_upload_mb, pilot_rework_rounds, raw_retention_days, shot_count_range, episode_count_range, dryrun_episode_count, music_model,
 sfx_model, stt_model, voice_design_model, tts_model, runtime_bounds, speech_elements (off by default), speech_dialects, model_concurrency (`vendor:model_key`),
-vosu_models, vosu_folder, ambiguous_submission_guard (on by default), last_frame_handoff, handoff_max_chain, handoff_tiers, chain_gate, pipeline_lipsync, repair_refs, repair_bank_max_refs, repair_ref_max_per_shot (all off by default).
+vosu_models, vosu_folder, ambiguous_submission_guard (on by default), last_frame_handoff, handoff_max_chain, handoff_tiers, chain_gate, pipeline_lipsync, repair_refs, repair_bank_max_refs, repair_ref_max_per_shot, character_states, face_match_state_margin, story_pacing_rules (all off by default).
 
 Adding a key: add it to `CONFIG_DEFAULTS` with a description, read it with a fallback to the default if older databases may lack it, run
 `python -m scripts.seed_config` on existing databases, and mention it in the relevant doc.
@@ -384,7 +385,7 @@ bash scripts/dev_postgres.sh               # Postgres 16 + pgvector on localhost
 - Vendor HTTP tests use fakes (monkeypatch `httpx.request` and set `DRY_RUN=0` inside the test). Never hit a real vendor in tests.
 - Test files by area: phase0 (migrations, preflight), phase1 (auth, team), phase2 (ledger, queue, budget), phase3 (vendor clients, webhook), phase4 (library),
   phase5 (graph, gates, intake), phase6 (story), test_story_sections (three-section story review, edits, regeneration), test_speech_elements, phase7 (look), phase8 (build, compile), phase9 (QA, repair, learning), phase10 (feedback, money, pages),
-  phase11 (ad placement), phase12 (delivery, retention, concurrency), plus test_vosu, test_ambiguous, test_ambiguous_web, test_chains, test_repair_refs, test_higgsfield, test_video_models, test_lipsync_fallback, test_fal_images,
+  phase11 (ad placement), phase12 (delivery, retention, concurrency), plus test_vosu, test_ambiguous, test_ambiguous_web, test_chains, test_repair_refs, test_character_states, test_pacing_rules, test_higgsfield, test_video_models, test_lipsync_fallback, test_fal_images,
   test_local_images, test_live_roles, test_retry, test_gate_feedback, test_ui_flows, test_hardening.
 
 ---
@@ -426,6 +427,7 @@ docs (and Higgsfield's free `POST /estimate/{model}`); add a smoke step in `scri
 | `README.md` | overview, processes, develop |
 | `docs/DEVELOPMENT_PLAN.md` | the phase plan from the guide, verified dependencies, decisions |
 | `docs/VENDOR_NOTES.md` | every vendor fact checked, differences from the guide, per-phase decisions |
+| `docs/CHARACTER_STATES.md` | visible character states (injuries, dirt, props, hair) by scene range, carried into shots |
 | `docs/REPAIR_REFERENCES.md` | new references instead of re-rolls, the reference bank, the QA contract |
 | `docs/CHAINED_SHOTS.md` | chained shots: the last frame of one shot starts the next; fast release, priority, fall-back |
 | `docs/VOSU.md` | video on VOSU (Happy Wan, MAGI-2): MCP client, sign-in, prices, test clips |

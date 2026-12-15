@@ -103,7 +103,9 @@ def build_material(sid, episode: dict, ctx: dict, setups: list[dict]) -> str:
             rows.append(f"  [{l['idx']}] {l['code']} ({l['emotion']}): {l['text']}")
             cursor += 1
         wear = {c: o for (c, sc), o in plan.items() if sc == scene["index"]}
-        scenes.append(f"Scene {scene['index']} in {scene['set_code']} at {scene['time_of_day']}. Action: {scene['action']}\n  Outfits: {json.dumps(wear)}\n" + "\n".join(rows))
+        visible = _visible_states(sid, episode["number"], scene["index"])
+        scenes.append(f"Scene {scene['index']} in {scene['set_code']} at {scene['time_of_day']}. Action: {scene['action']}\n  Outfits: {json.dumps(wear)}\n"
+                      + (f"  Visible states (keep them in frame): {json.dumps(visible, ensure_ascii=False)}\n" if visible else "") + "\n".join(rows))
     sets = db.fetch_all("select code, name, time_of_day from sets where series_id = %s order by code, time_of_day", (sid,))
     chars = db.fetch_all("select code, name from characters where series_id = %s order by code", (sid,))
     return "\n\n".join([placement_block(sid, episode["number"])] * bool(episode_placements(sid, episode["number"])) + [
@@ -114,6 +116,15 @@ def build_material(sid, episode: dict, ctx: dict, setups: list[dict]) -> str:
         "Camera setups you may use (name | size | angle | movement | composition | best for):\n"
         + ("\n".join(f"- {s['name']} | {s['shot_size']} | {s['angle']} | {s['movement']} | {s['composition']} | {s['best_for']}" for s in setups) or "(the library is empty: define new setups)"),
     ])
+
+
+def _visible_states(sid, episode: int, scene: int) -> dict:
+    from app.media.providers import setting
+    from app.stages import states as states_stage
+
+    if not setting("character_states"):
+        return {}
+    return {c: [x["description"] for x in xs] for c, xs in states_stage.active(sid, episode, scene).items()}
 
 
 def episode_placements(sid, number: int) -> list[dict]:
@@ -250,6 +261,10 @@ def persist_shot_list(sid, episode: dict, shots: list[ShotSpec], genre_id) -> li
             (d.name.strip(), d.shot_size, d.angle, d.movement, d.composition, d.best_for, genre_id, sid, db.to_vector(vec)))["id"]
     library = {r["name"]: r["id"] for r in db.fetch_all("select id, name from camera_setups")}
     chained, chain_notes = _chains(shots)
+    from app.media.providers import setting
+    from app.stages import states as states_stage
+
+    states_now = (lambda scene: states_stage.active(sid, episode["number"], scene)) if setting("character_states") else None
     with db.transaction() as conn:
         conn.execute("delete from shots where episode_id = %s", (episode["id"],))
         for s in shots:
@@ -259,6 +274,11 @@ def persist_shot_list(sid, episode: dict, shots: list[ShotSpec], genre_id) -> li
             spec = {**s.model_dump(), "emotion_group": group, **({"brand": True} if s.placement_kind in ("product_in_use", "product_shown", "product_ambient", "logo_in_scene") else {})}
             if s.idx in chained:
                 spec["chain"] = chained[s.idx]
+            if states_now is not None:
+                here = states_now(s.scene_index)
+                visible = {c.code: here[c.code] for c in s.characters if c.code in here}
+                if visible:
+                    spec["states"] = visible
             tier = tier_for(s.shot_type)
             waits = tier != "INSERT" and (chained.get(s.idx) or {}).get("pred") is not None
             conn.execute(
@@ -411,6 +431,7 @@ def request_material(sid, shot: dict, model_key: str, rules: list[dict]) -> str:
     return "\n".join(x for x in [
         f"Target model: {model_key}. Clip type: {request_kind(shot['tier'], bool(lines), shot.get('fallback_used', False))} (tier {shot['tier']}).",
         f"Action: {spec['action']}",
+        ("Visible on the characters (keep it): " + "; ".join(f"{c}: " + ", ".join(x["description"] for x in xs) for c, xs in spec["states"].items())) if spec.get("states") else "",
         f"Sounds: {', '.join(spec.get('sounds') or []) or 'none'}",
         f"Camera setup: {camera_text(shot, model_key)}",
         ("Line(s) spoken:\n" + "\n".join(lines)) if lines else "",

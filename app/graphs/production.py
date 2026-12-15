@@ -25,7 +25,7 @@ from app.graphs.state import ProductionState
 from app.graphs.steps import enqueue_step
 from app.jobs import ledger
 from app.feedback import STORY_DECLINE
-from app.media import durations
+from app.media import durations, providers
 from app.media.routing import method_tier
 from app.models.enums import AlertKind, story_stage
 from app.qa import face
@@ -554,7 +554,8 @@ def keyframe_check(state):
                 vec = face.face_vector(path.read_bytes())
                 cache[key] = None if vec is None else face.similarity(vec, masters[code])
             sim = cache[key]
-            passed = sim is None or sim >= floor
+            margin = float(providers.setting("face_match_state_margin")) if any(x.get("affects_face") for xs in (s["spec"].get("states") or {}).values() for x in xs) else 0.0
+            passed = sim is None or sim >= floor - margin
             db.execute("delete from qa_results where shot_id = %s and qa_round = 'precheck' and check_name = 'keyframe_face'", (s["id"],))
             db.execute("insert into qa_results (series_id, episode_id, shot_id, qa_round, check_name, passed, score, detail) values (%s, %s, %s, 'precheck', 'keyframe_face', %s, %s, %s::jsonb)",
                        (sid, s["episode_id"], s["id"], passed, sim, '{"no_face": true}' if sim is None else "{}"))
@@ -799,8 +800,10 @@ def build_production_graph() -> StateGraph:
     add_step(g, "scripts", "story", W.scripts_items, "enq_continuity")
     add_step(g, "continuity", "story", W.continuity_items, "enq_story_checks")
     add_step(g, "story_checks", "story", W.story_check_items, "enq_outfits")
-    add_step(g, "outfits", "story", W.outfit_items, "prepare_gate2_script")
-    add_step(g, "outfits_final", "story", W.outfit_items, "enq_traits")                # runs again after approval only if a script was edited by hand
+    add_step(g, "outfits", "story", W.outfit_items, "enq_character_states")
+    add_step(g, "character_states", "story", W.character_state_items, "prepare_gate2_script")   # visible states (config character_states)
+    add_step(g, "outfits_final", "story", W.outfit_items, "enq_character_states_final")   # runs again after approval only if a script was edited by hand
+    add_step(g, "character_states_final", "story", W.character_state_items, "enq_traits")
     # the story review has three sections, decided in order (summary, cast, then beats and scripts)
     for section, note, route in (("summary", "The series summary is ready for your review.", route_gate2_summary),
                                  ("cast", "The characters, sets and wardrobe are ready for your review.", route_gate2_cast),

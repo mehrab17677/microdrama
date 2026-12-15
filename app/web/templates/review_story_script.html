@@ -23,6 +23,9 @@
 <table><tr><th>Episode</th><th>Type</th><th>How the brand appears</th></tr>{% for p in placements %}<tr><td>{{ p.episode_number }}</td><td>{{ p.kind }}</td><td>{{ p.description }}</td></tr>{% endfor %}</table>{% endif %}
 
 <h2>Wardrobe by scene</h2>
+{% if states %}<h3>Visible character states</h3><table><tr><th>Character</th><th>State</th><th>What the camera sees</th><th>From</th><th>Until</th></tr>
+{% for st in states %}<tr><td>{{ st.character_code }} {{ st.name }}</td><td>{{ st.kind }}{% if st.affects_face %} (face){% endif %}</td><td>{{ st.description }}</td>
+<td>ep {{ st.start_episode }} sc {{ st.start_scene }}</td><td>{% if st.end_episode %}ep {{ st.end_episode }} sc {{ st.end_scene }}{% else %}the end{% endif %}</td></tr>{% endfor %}</table>{% endif %}
 {% if wardrobe %}<table><tr><th>Character</th><th>Outfit</th><th>Description</th><th>Worn in</th></tr>
 {% for w in wardrobe %}<tr><td>{{ w.character_code }} {{ w.name }}</td><td>{{ w.code }}</td><td>{{ w.description }}</td><td>{{ w.scenes|length }} scene(s)</td></tr>{% endfor %}</table>{% else %}<p>No wardrobe yet.</p>{% endif %}
 

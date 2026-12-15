@@ -119,3 +119,11 @@ def make_cast_regen(snapshot: dict, characters: set, sets: set, outfits: set) ->
 def make_beat_regen(beat: EpisodeBeat) -> EpisodeBeatOut:
     data = beat.model_dump()
     return EpisodeBeatOut(**{**data, "summary": data["summary"].rstrip(".") + ", revised.", "handoff": [HandoffEntry(code=k, state=v) for k, v in data["handoff"].items()]})
+
+
+def make_character_states(series_id, scripts):
+    """Dry-run visible states: none (tests replace this to add some)."""
+    from app.models.story import CharacterStatePlan
+
+    return CharacterStatePlan(states=[])
+

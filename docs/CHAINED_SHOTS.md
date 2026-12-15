@@ -42,3 +42,4 @@ A dropped flag is noted (`note:chain_notes:<episode>`) and the shot renders the 
   a walk into a room", not a cut to a new angle).
 - Brand shots never chain (Seedance 2.0 reference-to-video does not pin its first frame).
 - Measure before raising `handoff_max_chain`: the serial time per link is one clip plus one lip-sync on the vendor that renders it.
+  `python -m scripts.chain_timing` prints the measured minutes per model from the job ledger and the serial time of a chain.

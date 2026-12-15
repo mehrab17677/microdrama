@@ -190,7 +190,8 @@ def keyframe_prompt(sid, shot: dict, labels: list[str], try_n: int) -> str:
     people = []
     for n, c in enumerate(spec["characters"]):
         w = db.fetch_one("select w.description from wardrobe_items w join characters ch on ch.id = w.character_id where w.series_id = %s and ch.code = %s and w.code = %s", (sid, c["code"], c["outfit_code"]))
-        people.append(f"Person {n + 1} is at {c['position']}" + (f", wearing {w['description']}" if w else "") + ".")
+        visible = "; ".join(x["description"] for x in (spec.get("states") or {}).get(c["code"], []))
+        people.append(f"Person {n + 1} is at {c['position']}" + (f", wearing {w['description']}" if w else "") + (f", and shows: {visible}" if visible else "") + ".")
     brief = common.latest_brief(sid)
     parts = [
         "A cinematic vertical still frame, 9:16, photographic, the first frame of a video shot.",
@@ -259,6 +260,8 @@ def image_keyframe(job: dict) -> dict:
         except Exception:  # noqa: BLE001 - gone from storage: the note alone still applies
             pass
     floor = get_config("qa_thresholds")["face_match_min"]   # 0.36 (guide 11.1: keyframe_face uses the same threshold)
+    if any(x.get("affects_face") for xs in (spec.get("states") or {}).values() for x in xs):
+        floor -= float(providers.setting("face_match_state_margin"))   # an injury on the face lowers the similarity on purpose
     usages, png, score, no_face = [], b"", None, False
     kind = spec.get("placement_kind") if spec.get("placement_kind") in placement.VISUAL else None
     brand_problems: list[str] = []

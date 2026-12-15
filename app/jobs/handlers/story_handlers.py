@@ -20,7 +20,7 @@ from app.vendors import llm
 
 BIBLE_ATTEMPTS = 2    # model calls per bible job; each failed check is told to the model once before the job fails
 CHUNK_ATTEMPTS = 3   # tries per beat-sheet chunk before the whole job fails
-KINDS = ["llm_bible", "llm_cast", "llm_regen_cast", "llm_regen_beat", "llm_beats", "llm_placement_plan", "llm_script", "llm_continuity", "llm_wardrobe", "llm_outfit_assign",
+KINDS = ["llm_bible", "llm_cast", "llm_regen_cast", "llm_regen_beat", "llm_beats", "llm_placement_plan", "llm_script", "llm_continuity", "llm_wardrobe", "llm_outfit_assign", "llm_character_state",
          "llm_originality"]
 
 
@@ -314,7 +314,7 @@ def llm_continuity(job: dict) -> dict:
     scripts = story.load_scripts(sid)
     if not scripts:
         return {"edits": 0}
-    report, usage = llm.complete("writer", story.build_system(story.CONTINUITY_INSTRUCTIONS, ctx), _user(_scripts_digest(scripts), job), schema=ContinuityReport,
+    report, usage = llm.complete("writer", story.build_system(story.continuity_instructions(), ctx), _user(_scripts_digest(scripts), job), schema=ContinuityReport,
                                  fixture=fx.make_continuity, cache_system=True)
     valid, skipped = story.validate_continuity(report, scripts, ctx["language"])
     applied = story.apply_continuity_edits(sid, valid, scripts)
@@ -339,6 +339,23 @@ def llm_outfit_assign(job: dict) -> dict:
     _fail_if(sections.validate_assignment(plan, snapshot["outfits"], scripts))
     sections.persist_assignments(sid, plan)
     return _result(usages, assignments=len(plan.assignments))
+
+
+def llm_character_state(job: dict) -> dict:
+    """The visible character states (config character_states), from the scripts as they are now."""
+    from app.models.story import CharacterStatePlan
+    from app.stages import states as states_stage
+
+    sid = job["series_id"]
+    ctx = story.series_context(sid)
+    scripts = story.load_scripts(sid)
+    codes = {r["code"] for r in db.fetch_all("select code from characters where series_id = %s", (sid,))}
+    material = "Characters: " + ", ".join(sorted(codes)) + "\n\nScripts:\n" + _scripts_digest(scripts)
+    plan, usage = llm.complete("writer", story.build_system(states_stage.STATE_INSTRUCTIONS, ctx, with_bible=False), _user(material, job), schema=CharacterStatePlan,
+                               fixture=lambda: fx.make_character_states(sid, scripts), cache_system=True)
+    _fail_if(states_stage.validate(plan, codes, scripts))
+    n = states_stage.persist(sid, plan)
+    return _result([usage], states=n)
 
 
 # ---------------------------------------------------------------- originality
@@ -401,6 +418,7 @@ def llm_regen_beat(job: dict) -> dict:
 HANDLERS = {
     "llm_bible": SimpleNamespace(run=llm_bible), "llm_cast": SimpleNamespace(run=llm_cast), "llm_regen_cast": SimpleNamespace(run=llm_regen_cast),
     "llm_regen_beat": SimpleNamespace(run=llm_regen_beat), "llm_outfit_assign": SimpleNamespace(run=llm_outfit_assign),
+    "llm_character_state": SimpleNamespace(run=llm_character_state),
     "llm_beats": SimpleNamespace(run=llm_beats), "llm_placement_plan": SimpleNamespace(run=llm_placement_plan),
     "llm_script": SimpleNamespace(run=llm_script), "llm_continuity": SimpleNamespace(run=llm_continuity), "llm_wardrobe": SimpleNamespace(run=llm_wardrobe),
     "llm_originality": SimpleNamespace(run=llm_originality),

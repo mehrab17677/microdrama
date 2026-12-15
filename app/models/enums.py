@@ -106,6 +106,7 @@ class JobKind(StrEnum):
     llm_regen_cast = "llm_regen_cast"
     llm_regen_beat = "llm_regen_beat"
     llm_outfit_assign = "llm_outfit_assign"
+    llm_character_state = "llm_character_state"
     llm_originality = "llm_originality"
     llm_placement_plan = "llm_placement_plan"
     llm_story_check = "llm_story_check"
