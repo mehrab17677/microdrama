@@ -144,6 +144,20 @@ def keyframe_references(sid, spec: dict) -> tuple[list[bytes], list[str], dict |
             if expression:
                 refs.append(look.fetch_bytes(expression["r2_key_clean"]))
                 labels.append(f"person {n + 1}'s expression follows reference image {len(refs)}")
+    from app.media import repair_refs
+
+    if repair_refs.enabled():                       # the reference bank: stills of this character and outfit that led to a pass before
+        for n, c in enumerate(spec["characters"]):
+            for b in repair_refs.bank_for(sid, c["code"], c["outfit_code"]):
+                refs.append(look.fetch_bytes(b["r2_key_clean"]))
+                labels.append(f"person {n + 1} as drawn well before: reference image {len(refs)}")
+                spec.setdefault("_bank_ids", []).append(str(b["id"]))
+    pred = (spec.get("chain") or {}).get("pred")
+    if pred is not None and spec.get("repair_ref"):  # a chained shot drawn anew: the moment just before it is still the previous shot's last frame
+        prev = db.fetch_one("select s.last_frame_r2_key from shots s join shots me on me.episode_id = s.episode_id where me.id = %s and s.idx = %s", (spec.get("_shot_id"), pred)) if spec.get("_shot_id") else None
+        if prev and prev["last_frame_r2_key"]:
+            refs.append(look.fetch_bytes(prev["last_frame_r2_key"]))
+            labels.append(f"the moment just before this shot is reference image {len(refs)}")
     plate = db.fetch_one("select plate_r2_key from sets where series_id = %s and code = %s and time_of_day = %s", (sid, spec["set_code"], spec["time_of_day"]))
     if plate and plate["plate_r2_key"]:
         refs.append(look.fetch_bytes(plate["plate_r2_key"]))
@@ -188,9 +202,21 @@ def keyframe_prompt(sid, shot: dict, labels: list[str], try_n: int) -> str:
         brand_prompt_block(sid, spec),
         "No text, no captions, no logos, no watermark." if not spec.get("placement_kind") in placement.VISUAL else "The only text or logo allowed is the one printed on the real product, exactly as in its reference pictures.",
         f"Variation {try_n}." if try_n else "",
+        repair_block(spec),
         (f"Reviewer correction to apply, from the finished episode: {spec['feedback_note']}" + (" The last reference image is the previous version of this frame: keep what works and change only what the correction asks." if spec.get("prev_keyframe") else "")) if spec.get("feedback_note") else "",
     ]
     return " ".join(p for p in parts if p)
+
+
+def repair_block(spec: dict) -> str:
+    """A new-reference repair (config repair_refs): what the check found wrong, what to keep, and the failed frame as the last reference image."""
+    rr = spec.get("repair_ref")
+    if not rr:
+        return ""
+    change = "; ".join(rr.get("change") or []) or f"the {rr.get('category')} was wrong"
+    keep = "; ".join(rr.get("preserve") or [])
+    return (f"This frame replaces one that failed its check ({rr.get('category')}). Change: {change}." + (f" Keep: {keep}." if keep else "") +
+            (" The last reference image is the failed version: keep what works and change only what is listed." if rr.get("prev_frame_key") else ""))
 
 
 def brand_prompt_block(sid, spec: dict) -> str:
@@ -218,7 +244,15 @@ def image_keyframe(job: dict) -> dict:
     sid = job["series_id"]
     shot = _shot(job)
     spec = shot["spec"]
-    refs, labels, master = keyframe_references(sid, spec)
+    ctx = {**spec, "_shot_id": str(shot["id"])}
+    refs, labels, master = keyframe_references(sid, ctx)
+    bank_ids = list(ctx.get("_bank_ids") or [])
+    rr_prev = (spec.get("repair_ref") or {}).get("prev_frame_key")
+    if rr_prev:                                         # a new-reference repair: the failed frame goes in last, to be corrected
+        try:
+            refs.append(look.fetch_bytes(rr_prev))
+        except Exception:  # noqa: BLE001 - gone from storage: the guidance alone still applies
+            pass
     if spec.get("prev_keyframe"):                      # sent back by feedback: the rejected frame goes in last, to be corrected rather than redrawn from nothing
         try:
             refs.append(look.fetch_bytes(spec["prev_keyframe"]))
@@ -258,6 +292,10 @@ def image_keyframe(job: dict) -> dict:
                          (sid, shot["episode_id"], shot["id"], passed or not _enforce_keyframe_face(), score, Jsonb({"no_face": no_face, "enforced": _enforce_keyframe_face()})))
     if not passed and _enforce_keyframe_face():
         raise PermanentError(f"keyframe face similarity {score:.2f} is below {floor}")
+    from app.media import repair_refs
+
+    if repair_refs.enabled():
+        repair_refs.record_still(sid, shot, key, bank_ids)
     cache_key = work.keyframe_cache_key(spec)
     with db.transaction() as conn:
         conn.execute("update shots set keyframe_r2_key = %s, status = 'keyframe_ready' where id = %s", (key, shot["id"]))

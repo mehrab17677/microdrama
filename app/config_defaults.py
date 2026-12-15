@@ -83,6 +83,10 @@ CONFIG_DEFAULTS: dict[str, tuple[object, str]] = {
     "handoff_tiers": (["A", "B2", "C", "S"], "Tiers that may start from the previous shot's last frame. B1 (the talking-head avatar) is left out: it needs a clean portrait"),
     "chain_gate": ("none", "Check on a last frame before it becomes the next start frame: none, or face (the character's face must match the master, as for keyframes; "
                            "a failed check gives the next shot its own keyframe instead)"),
+    "repair_refs": (False, "A shot that fails the same check category twice gets a NEW keyframe (drawn from its failed frame and the check's guidance) instead of "
+                           "another seed of the same picture; a new still that leads to a pass joins the character's reference bank for later shots"),
+    "repair_bank_max_refs": (2, "Most reference-bank stills added to one keyframe (per character, best pass rate first)"),
+    "repair_ref_max_per_shot": (2, "Most new-reference repairs per shot"),
     "pipeline_lipsync": (False, "Start each speaking shot's lip-sync as soon as its raw clip arrives instead of after every clip of the step (shots in a chain always do)"),
     "ambiguous_submission_guard": (True, "Never resend a paid video or lip-sync submission whose outcome is unknown (worker died after sending it, or the answer was lost) to a "
                                          "vendor that cannot recognise a repeat (fal, VOSU): park the job as 'ambiguous' for a person instead. Higgsfield takes an idempotency key and is not affected"),

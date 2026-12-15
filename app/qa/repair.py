@@ -73,6 +73,13 @@ def decide(shot: dict, fails: list[tuple[str, str | None]], max_attempts: int = 
         return {"action": "fallback", "reset": True,
                 "set": {"status": "keyframe_ready", "attempts": shot["attempts"] + 1, "sync_attempts": 0, "fallback_used": True,
                         "render_duration": durations.render_seconds(mt, planned)}}
+    from app.media import repair_refs
+
+    if repair_refs.enabled() and act in ("keyframe", "rerender") and (category := repair_refs.repeated_category(shot)):   # failed the same way twice: new pixels, not a new seed
+        spec = repair_refs.new_reference_plan(shot, category)
+        if spec is not None:
+            return {"action": "new_reference", "set": {"status": "planned", "attempts": shot["attempts"] + 1, "sync_attempts": 0, "keyframe_r2_key": None},
+                    "spec": spec, "reset": True}
     if act == "keyframe":
         return {"action": "keyframe", "set": {"status": "planned", "attempts": shot["attempts"] + 1, "sync_attempts": 0, "keyframe_r2_key": None}, "reset": True}
     return {"action": "rerender", "set": {"status": "keyframe_ready", "attempts": shot["attempts"] + 1, "sync_attempts": 0}, "reset": True}

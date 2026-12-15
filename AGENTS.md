@@ -138,7 +138,7 @@ app/
                        storage.py, errors.py, fixtures.py,
                        local_images.py / local_embeddings.py / local_voice.py (test-only open-source stand-ins)
   web/                 main.py, auth.py (argon2, sessions), deps.py, templating.py, routes/*.py, templates/*.html
-migrations/            0001_init.sql ... 0010_shot_chains.sql
+migrations/            0001_init.sql ... 0011_repair_refs.sql
 scripts/               migrate, seed_config, preflight, create_admin, reset_password, smoke_vendors, smoke_story, smoke_look,
                        retention, retire_rules, reembed_library, make_fixtures, dev_postgres.sh, set_secret.sh, live_story.sh, vosu_login, vosu_check,
                        gcp_create_vm.sh, vm_bootstrap.sh
@@ -153,10 +153,10 @@ models/                OpenCV face model files (YuNet 2026may, SFace 2021dec)
 
 `users`, `audit_log`, `alerts`, `config`, `genres`, `sources`, `source_chunks` (text + embedding), `pattern_cards` (+ embedding), `blocklist_terms`,
 `series`, `briefs`, `brief_refs` (lead photos, look references), `brand_briefs`, `brand_assets`, `story_bibles`, `characters`, `character_assets`
-(masters, packs, lineup; face vectors), `sets`, `wardrobe_items`, `pronunciations`, `placements`, `episodes`, `dialogue_lines` (audio, timings),
+(masters, packs, lineup, `repair_ref` bank stills with uses/passes; face vectors), `sets`, `wardrobe_items`, `pronunciations`, `placements`, `episodes`, `dialogue_lines` (audio, timings),
 `camera_setups` (+ embedding, counters, `avoid_models`), `shots` (tier, status, attempts, fallback_used, keyframe/raw/final clip keys, `spec` jsonb),
 `edit_entries` (shot positions in each cut), `jobs`, `graph_commands`, `budgets`, `cost_log`, `qa_results`, `learned_rules` (+ embedding, hits, wins),
-`gate_decisions`, `feedback_items`, `vendor_tokens` (VOSU's OAuth token set, Fernet-encrypted with `VOSU_TOKEN_KEY`), plus LangGraph's checkpoint tables and `schema_migrations`.
+`gate_decisions`, `feedback_items`, `repair_log` (new-reference repairs and their outcomes), `vendor_tokens` (VOSU's OAuth token set, Fernet-encrypted with `VOSU_TOKEN_KEY`), plus LangGraph's checkpoint tables and `schema_migrations`.
 
 R2 keys follow `series/<series id>/...` (for example `series/<id>/episodes/NN/shots/<idx>/raw_a<attempt>[_draft].mp4`, `series/<id>/delivery/master.mp4`).
 The database stores keys, never URLs.
@@ -300,6 +300,8 @@ Prices live in `price_book.video` (fal keys, `hf_*` keys, and `vosu_*` keys in c
 - `qa_shot` (vision QA, face match against the master with `face_match_min`, lip-sync scorer: `NullScorer` until a scorer's licence is cleared, clipping),
   `qa_episode` (runtime, hook, cliffhanger, loudness, continuity contact sheet, captions), `qa_brand` for ad dramas.
 - `plan_repairs` applies one action per failed shot (`app/qa/repair.py`): new prompt and render, new keyframe, lip-sync redo, fallback route, or `needs_human`.
+  With `repair_refs` on, a shot failing the same category twice gets `new_reference` (a new keyframe from the failed frame plus guidance); stills that lead
+  to a pass join a per-character reference bank used by later keyframes (`app/media/repair_refs.py`, `docs/REPAIR_REFERENCES.md`, including the contract a new QA step must keep).
   Max rounds; flagged shots are listed at the gate rather than blocking it.
 - Learning: failures become short `learned_rules` per model key (deduplicated at cosine >= 0.88, hits and wins counters); camera setups track uses, passes and
   `avoid_models`. Shot requests read the 5 nearest rules.
@@ -344,7 +346,7 @@ lipsync_fallback, timing, qa_thresholds, originality_cosine_max, image_quality, 
 nano_banana_resolution, image_prices, image_size_mode, seedance_fps, ambience_db, fal_timeout_minutes, gate_reminder_hours, story_min_words, chunk_words,
 ingest_group_words, max_upload_mb, pilot_rework_rounds, raw_retention_days, shot_count_range, episode_count_range, dryrun_episode_count, music_model,
 sfx_model, stt_model, voice_design_model, tts_model, runtime_bounds, speech_elements (off by default), speech_dialects, model_concurrency (`vendor:model_key`),
-vosu_models, vosu_folder, ambiguous_submission_guard (on by default), last_frame_handoff, handoff_max_chain, handoff_tiers, chain_gate, pipeline_lipsync (all off by default).
+vosu_models, vosu_folder, ambiguous_submission_guard (on by default), last_frame_handoff, handoff_max_chain, handoff_tiers, chain_gate, pipeline_lipsync, repair_refs, repair_bank_max_refs, repair_ref_max_per_shot (all off by default).
 
 Adding a key: add it to `CONFIG_DEFAULTS` with a description, read it with a fallback to the default if older databases may lack it, run
 `python -m scripts.seed_config` on existing databases, and mention it in the relevant doc.
@@ -382,7 +384,7 @@ bash scripts/dev_postgres.sh               # Postgres 16 + pgvector on localhost
 - Vendor HTTP tests use fakes (monkeypatch `httpx.request` and set `DRY_RUN=0` inside the test). Never hit a real vendor in tests.
 - Test files by area: phase0 (migrations, preflight), phase1 (auth, team), phase2 (ledger, queue, budget), phase3 (vendor clients, webhook), phase4 (library),
   phase5 (graph, gates, intake), phase6 (story), test_story_sections (three-section story review, edits, regeneration), test_speech_elements, phase7 (look), phase8 (build, compile), phase9 (QA, repair, learning), phase10 (feedback, money, pages),
-  phase11 (ad placement), phase12 (delivery, retention, concurrency), plus test_vosu, test_ambiguous, test_ambiguous_web, test_chains, test_higgsfield, test_video_models, test_lipsync_fallback, test_fal_images,
+  phase11 (ad placement), phase12 (delivery, retention, concurrency), plus test_vosu, test_ambiguous, test_ambiguous_web, test_chains, test_repair_refs, test_higgsfield, test_video_models, test_lipsync_fallback, test_fal_images,
   test_local_images, test_live_roles, test_retry, test_gate_feedback, test_ui_flows, test_hardening.
 
 ---
@@ -424,6 +426,7 @@ docs (and Higgsfield's free `POST /estimate/{model}`); add a smoke step in `scri
 | `README.md` | overview, processes, develop |
 | `docs/DEVELOPMENT_PLAN.md` | the phase plan from the guide, verified dependencies, decisions |
 | `docs/VENDOR_NOTES.md` | every vendor fact checked, differences from the guide, per-phase decisions |
+| `docs/REPAIR_REFERENCES.md` | new references instead of re-rolls, the reference bank, the QA contract |
 | `docs/CHAINED_SHOTS.md` | chained shots: the last frame of one shot starts the next; fast release, priority, fall-back |
 | `docs/VOSU.md` | video on VOSU (Happy Wan, MAGI-2): MCP client, sign-in, prices, test clips |
 | `docs/HIGGSFIELD.md` | video on Higgsfield, failover, draft pilot, prices, smoke test |

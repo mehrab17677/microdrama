@@ -655,6 +655,10 @@ def apply_learning(state):
         "update episodes set status = 'qa_passed' where series_id = %s and batch = %s and (status = 'compiled' or (status = 'rendered' and exists"
         " (select 1 from shots s where s.episode_id = episodes.id and s.status = 'needs_human')))", (sid, batch))
     learning.apply_learning(sid, batch)
+    from app.media import repair_refs
+
+    if repair_refs.enabled():
+        repair_refs.settle_outcomes(sid, batch)
     from app import placement
 
     placement.finalize(sid, batch)

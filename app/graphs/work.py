@@ -21,8 +21,10 @@ VOSU = Vendor.vosu
 
 def _fb(shot: dict) -> dict:
     """The feedback item that sent this shot back for rework goes into every job request, so the ledger key is new (guide 12.6)."""
-    fid = (shot.get("spec") or {}).get("feedback_id")
-    return {"fb": fid} if fid else {}
+    spec = shot.get("spec") or {}
+    fid = spec.get("feedback_id")
+    rr = (spec.get("repair_ref") or {}).get("id")
+    return {**({"fb": fid} if fid else {}), **({"rr": rr} if rr else {})}
 
 
 def img_vendor() -> Vendor:
