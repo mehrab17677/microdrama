@@ -83,5 +83,5 @@ def test_the_lipsync_handler_submits_to_latentsync_with_its_own_limit(env, monke
     monkeypatch.setattr(falmedia, "submit", lambda endpoint, args: seen.update(endpoint=endpoint, args=args) or "req-1")
     monkeypatch.setattr(falmedia, "check_lipsync_limits", lambda **k: (_ for _ in ()).throw(AssertionError("the Kling limits do not apply to LatentSync")))
     req = media_requests.lipsync_request(shot["raw_clip_r2_key"], B.shot_audio_key(sid, {"episode_number": 1, "idx": 0}), "latentsync", "s")
-    job = {"id": "j", "series_id": sid, "shot_id": shot["id"], "endpoint": req["endpoint"], "request": {"arguments": req["arguments"]}}
+    job = {"id": "00000000-0000-0000-0000-000000000001", "series_id": sid, "shot_id": shot["id"], "endpoint": req["endpoint"], "request": {"arguments": req["arguments"]}}   # no such row: the submit marker updates nothing
     assert B.Lipsync.submit(job) == "req-1" and seen["endpoint"] == falmedia.LATENTSYNC and "video_url" in seen["args"] and "audio_url" in seen["args"]

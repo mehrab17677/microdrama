@@ -223,16 +223,16 @@ class FakeTokenEndpoint:
 
 
 def test_the_sign_in_is_stored_encrypted_and_a_rotated_refresh_token_replaces_the_old_one(env, monkeypatch):
-    vosu_auth.save(vosu_auth.client_id(), {"access_token": "a1", "refresh_token": "r1-secret", "expires_at": 0})
+    vosu_auth.save(vosu_auth.client_id(), {"access_token": "access-token-one", "refresh_token": "refresh-token-one", "expires_at": 0})
     raw = bytes(db.fetch_one("select ciphertext from vendor_tokens where vendor = 'vosu'")["ciphertext"])
-    assert b"r1-secret" not in raw and b"a1" not in raw
-    fake = FakeTokenEndpoint((200, {"access_token": "a2", "refresh_token": "r2-secret", "expires_in": 3600}))
+    assert b"refresh-token-one" not in raw and b"access-token-one" not in raw and b"token" not in raw
+    fake = FakeTokenEndpoint((200, {"access_token": "access-token-two", "refresh_token": "refresh-token-two", "expires_in": 3600}))
     monkeypatch.setattr(vosu_auth.httpx, "post", fake)
-    assert vosu_auth.access_token() == "a2"
-    assert fake.calls[0]["data"] == {"grant_type": "refresh_token", "refresh_token": "r1-secret", "client_id": vosu_auth.client_id()}
+    assert vosu_auth.access_token() == "access-token-two"
+    assert fake.calls[0]["data"] == {"grant_type": "refresh_token", "refresh_token": "refresh-token-one", "client_id": vosu_auth.client_id()}
     stored = vosu_auth._open(db.fetch_one("select ciphertext from vendor_tokens where vendor = 'vosu'")["ciphertext"])
-    assert stored["refresh_token"] == "r2-secret"
-    assert vosu_auth.access_token() == "a2" and len(fake.calls) == 1                     # cached in memory until it nears expiry
+    assert stored["refresh_token"] == "refresh-token-two"
+    assert vosu_auth.access_token() == "access-token-two" and len(fake.calls) == 1        # cached in memory until it nears expiry
 
 
 def test_a_token_still_valid_in_the_database_is_used_without_a_refresh(env, monkeypatch):
