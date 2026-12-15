@@ -18,6 +18,7 @@ where j.status = 'queued'
   and not (j.budget_class = 'video' and j.phase = 'submit' and s.status = 'held_budget')
 order by (select count(*) from jobs a
           where a.series_id is not distinct from j.series_id and a.status in ('running','submitted')),
+         j.priority desc,
          j.created_at
 limit %(limit)s
 for update of j skip locked

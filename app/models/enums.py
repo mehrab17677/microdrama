@@ -54,6 +54,7 @@ class EpisodeStatus(StrEnum):
 
 class ShotStatus(StrEnum):
     planned = "planned"
+    chain_wait = "chain_wait"      # a chained shot waiting for its predecessor's last frame (config last_frame_handoff)
     keyframe_ready = "keyframe_ready"
     rendering = "rendering"
     rendered = "rendered"

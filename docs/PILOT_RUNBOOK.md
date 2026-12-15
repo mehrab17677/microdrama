@@ -37,6 +37,10 @@ One Bangla line through tier B1 (avatar) and through tier B2 (a silent MAGI-2 cl
 Start a production, approve the gates, stop at Gate 4. Record: first-pass yield per tier, lip-sync quality for B1 and B2 separately, generated seconds per used second, cost per image, the tier mix, how often the budget prompt appeared, the projection against the real spend.
 Compare the app's video spend with the Higgsfield and fal invoices (whether fal bills failed requests is unverified; Higgsfield does not charge failed or moderated clips). The pilot is a 720p draft by default (`pilot_quality`): the approval at Gate 4 renders it again at full quality, so budget for both passes (docs/HIGGSFIELD.md).
 
+## Optional: chained shots and pipelined lip-sync
+Turn on `last_frame_handoff` (and `pipeline_lipsync`) for a second run of the same three-episode brief and compare: wall-clock per stage, continuity at the cuts
+(a blind rating), repair rounds and video spend. Details: `docs/CHAINED_SHOTS.md`.
+
 ## 6. Calibrate before a full build
 Set `qa_thresholds` from the pilot: `face_match_min` (different generated people can score 0.35), `pack_match_min`, `likeness_max`, `hook_max_seconds`. Check the Bangla captions on the real episodes. Decide `pilot_rework_rounds`.
 Then continue to the full build only if the Gate 4 projection is acceptable.

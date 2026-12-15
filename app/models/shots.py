@@ -37,6 +37,7 @@ class ShotSpec(BaseModel):
     is_cliffhanger: bool
     placement_kind: str | None
     est_seconds: float           # 2 to 10; used only for shots with no dialogue
+    continues_previous: bool = False   # starts the very next instant after the previous shot, no cut (config last_frame_handoff)
 
 
 class ShotList(BaseModel):

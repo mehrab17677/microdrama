@@ -40,6 +40,20 @@ Rules:
 - Brand placements (only when the episode material lists one): the brand's real product appears INSIDE a normal scene, drawn by the video model. Put the placement on ONE shot of the scene where it is natural: set placement_kind to the planned kind. That shot is a non_speaking shot or a speaking_wider shot (never a close-up, a hero shot or a static_insert), shows the product being used the way the story needs, and runs long enough for it to be read (est_seconds of at least the minimum given, for a non-speaking shot). Describe what the people do with the product in action, without naming the brand or any printed text. A spoken placement is placement_kind 'spoken' on the shot that carries the brand wording."""
 
 
+CHAIN_INSTRUCTIONS = """
+- continues_previous (true or false): true ONLY when this shot starts at the very next instant after the previous shot, with no cut: the same place,
+  the same moment, the same people in the same clothes, the action carrying on. The previous shot's real last frame then becomes this shot's first frame,
+  so keep the framing close to where the previous shot ended. False for a cut to a new angle, a reaction from elsewhere, a jump in time, a new scene,
+  the first shot, inserts and brand shots. Use it where a cut would visibly jump (a movement that carries on, a walk into a room), not for every shot."""
+
+
+def shot_instructions() -> str:
+    """The Lead Director's instructions; the chained-shot rule is added while config last_frame_handoff is on."""
+    from app.media.providers import setting
+
+    return SHOT_INSTRUCTIONS + (CHAIN_INSTRUCTIONS if setting("last_frame_handoff") else "")
+
+
 # ---------------------------------------------------------------- context
 
 def episode_lines(episode_id) -> list[dict]:
@@ -235,6 +249,7 @@ def persist_shot_list(sid, episode: dict, shots: list[ShotSpec], genre_id) -> li
             " values (%s,%s,%s,%s,%s,%s,%s,%s,%s::vector) returning id",
             (d.name.strip(), d.shot_size, d.angle, d.movement, d.composition, d.best_for, genre_id, sid, db.to_vector(vec)))["id"]
     library = {r["name"]: r["id"] for r in db.fetch_all("select id, name from camera_setups")}
+    chained, chain_notes = _chains(shots)
     with db.transaction() as conn:
         conn.execute("delete from shots where episode_id = %s", (episode["id"],))
         for s in shots:
@@ -242,18 +257,37 @@ def persist_shot_list(sid, episode: dict, shots: list[ShotSpec], genre_id) -> li
             first_emotion = lines[s.line_indexes[0]]["emotion"] if s.line_indexes else None
             group = emotion_group_for(sid, speaker.code if speaker else (s.characters[0].code if s.characters else None), first_emotion)
             spec = {**s.model_dump(), "emotion_group": group, **({"brand": True} if s.placement_kind in ("product_in_use", "product_shown", "product_ambient", "logo_in_scene") else {})}
+            if s.idx in chained:
+                spec["chain"] = chained[s.idx]
             tier = tier_for(s.shot_type)
+            waits = tier != "INSERT" and (chained.get(s.idx) or {}).get("pred") is not None
             conn.execute(
                 "insert into shots (series_id, episode_id, idx, shot_type, tier, camera_setup_id, set_id, spec, line_ids, speaker_character_id, status)"
                 " values (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
                 (sid, episode["id"], s.idx, s.shot_type, tier, new_ids.get(s.camera_setup_name.strip()) or library.get(s.camera_setup_name.strip()),
                  sets[(s.set_code, s.time_of_day)], Jsonb(spec), [line_rows[i] for i in s.line_indexes], chars[speaker.code] if speaker else None,
-                 "keyframe_ready" if tier == "INSERT" else "planned"))   # an insert has no keyframe: it goes straight to ffmpeg_insert
+                 "keyframe_ready" if tier == "INSERT" else "chain_wait" if waits else "planned"))   # an insert has no keyframe: it goes straight to ffmpeg_insert
         conn.execute("update episodes set status = 'shots_planned' where id = %s", (episode["id"],))
+    if chain_notes:
+        from app.graphs import common
+
+        common.add_note(sid, f"chain_notes:{episode['number']}", "; ".join(chain_notes))
     from app import placement
 
     placement.link_shots(sid, episode["number"])
     return usages
+
+
+def _chains(shots: list[ShotSpec]) -> tuple[dict[int, dict], list[str]]:
+    """{idx: {pred, next, rest}} for the chained shots of one episode (config last_frame_handoff; nothing when it is off), and the dropped flags."""
+    from app.media import chains
+    from app.media.providers import setting
+
+    if not setting("last_frame_handoff"):
+        return {}, []
+    specs = [s.model_dump() for s in shots]
+    links, notes = chains.link(specs, [tier_for(s.shot_type) for s in shots], int(setting("handoff_max_chain")), set(setting("handoff_tiers")))
+    return {i: a["chain"] for i, a in enumerate(chains.annotate(specs, links)) if "chain" in a}, notes
 
 
 # ---------------------------------------------------------------- DRY_RUN fixture
@@ -381,8 +415,21 @@ def request_material(sid, shot: dict, model_key: str, rules: list[dict]) -> str:
         f"Camera setup: {camera_text(shot, model_key)}",
         ("Line(s) spoken:\n" + "\n".join(lines)) if lines else "",
         ("Rules learned from earlier failures:\n" + "\n".join(f"- {r['rule_text']}" for r in rules)) if rules else "",
+        continuation_line(shot),
         feedback_line(spec),
     ] if x)
+
+
+def continuation_line(shot: dict) -> str:
+    """A chained shot starts from the real last frame of the previous shot: describe the next instant, never a replay."""
+    pred = ((shot.get("spec") or {}).get("chain") or {}).get("pred")
+    if pred is None:
+        return ""
+    prev = db.fetch_one("select spec from shots where episode_id = %s and idx = %s", (shot["episode_id"], pred))
+    action = (prev or {}).get("spec", {}).get("action", "")
+    return ("Continuity: the first frame of this clip is the real last frame of the previous shot, where this happened: " + action +
+            " Write the very next instant: say how the action carries on from that frame. Do not replay, restart or repeat the previous action, "
+            "do not reset anyone's pose or position, and do not describe a new establishing view.")
 
 
 def feedback_line(spec: dict) -> str:

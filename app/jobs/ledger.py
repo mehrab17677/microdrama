@@ -59,7 +59,7 @@ def touch_series(conn, series_id) -> None:
 
 
 def enqueue(kind, series_id=None, episode_id=None, shot_id=None, wait_group=None, vendor=None, endpoint=None,
-            request=None, budget_class="none", estimated_cost=0, attempt=1, conn=None) -> dict:
+            request=None, budget_class="none", estimated_cost=0, attempt=1, conn=None, priority=0) -> dict:
     """Insert a job, or return the existing row for the same idempotency key unchanged.
     An existing row in 'succeeded' means the work is already done: use its result."""
     kind = str(kind)
@@ -69,11 +69,11 @@ def enqueue(kind, series_id=None, episode_id=None, shot_id=None, wait_group=None
     with _use(conn) as c:
         row = c.execute(
             "insert into jobs (series_id, episode_id, shot_id, kind, wait_group, idempotency_key, vendor, endpoint,"
-            " request, status, attempt, budget_class, estimated_cost)"
-            " values (%s,%s,%s,%s,%s,%s,%s,%s,%s,'queued',%s,%s,%s)"
+            " request, status, attempt, budget_class, estimated_cost, priority)"
+            " values (%s,%s,%s,%s,%s,%s,%s,%s,%s,'queued',%s,%s,%s,%s)"
             " on conflict (idempotency_key) do nothing returning *",
             (series_id, episode_id, shot_id, kind, wait_group, key, vendor and str(vendor), endpoint,
-             Jsonb(request), attempt, str(budget_class), Decimal(str(estimated_cost))),
+             Jsonb(request), attempt, str(budget_class), Decimal(str(estimated_cost)), int(priority)),
         ).fetchone()
         if row is None:
             return c.execute("select * from jobs where idempotency_key = %s", (key,)).fetchone()

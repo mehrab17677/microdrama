@@ -431,6 +431,9 @@ def upgrade_draft_pilot(sid) -> int:
             n = conn.execute(
                 "update shots set status = 'keyframe_ready', raw_clip_r2_key = null, final_clip_r2_key = null, sync_attempts = 0, spec = spec || '{\"quality\": \"final\"}'::jsonb"
                 " where episode_id = %s and tier <> 'INSERT' and spec ->> 'rendered_quality' = 'draft'", (e["id"],)).rowcount
+            from app.jobs import chains
+
+            chains.reset_for_upgrade(conn, e["id"])   # chained shots start again from the new full-quality frames
             conn.execute("update episodes set batch = 'full', status = 'rendered' where id = %s", (e["id"],))
             audit.log(conn, None, f"note:draft_upgrade:{e['number']}", sid, {"text": f"{n} pilot clip(s) are rendered again at full quality after the approval"})
             reset += n
@@ -562,7 +565,7 @@ def keyframe_check(state):
         common.add_note(sid, "keyframe_retry", "regenerating keyframes that lost the face")
     db.execute(
         "update episodes set status = 'keyframed' where series_id = %s and batch = %s and status = 'voiced' and not exists"
-        " (select 1 from shots s where s.episode_id = episodes.id and s.tier <> 'INSERT' and s.keyframe_r2_key is null)", (sid, batch))
+        " (select 1 from shots s where s.episode_id = episodes.id and s.tier <> 'INSERT' and s.keyframe_r2_key is null and s.status <> 'chain_wait')", (sid, batch))   # a chained shot gets its frame later
     return {}
 
 
@@ -572,6 +575,28 @@ def route_keyframe_check(state):
         return END
     planned = common.batch_shots(sid, batch, ("planned",))
     return "enq_keyframes" if any(s["tier"] != "INSERT" for s in planned) else "enq_requests"
+
+
+def settle_chains(state):
+    """After the clips and lip-syncs: a chained shot still waiting for a predecessor that will not deliver goes back to the ordinary path (config last_frame_handoff)."""
+    from app.jobs import chains
+
+    sid, batch, _ = _ids(state)
+    if not _dead(sid) and chains.handoff_on():
+        chains.settle(sid, batch)
+    return {}
+
+
+def route_settle_chains(state):
+    """Released shots need their own keyframe: loop through the keyframe step once more; otherwise on to the sound step."""
+    from app.jobs import chains
+
+    sid, batch, _ = _ids(state)
+    if _dead(sid):
+        return END
+    if chains.handoff_on() and any(s["tier"] != "INSERT" for s in common.batch_shots(sid, batch, ("planned",))):
+        return "enq_keyframes"
+    return "enq_sound"
 
 
 def pre_compile(state):
@@ -816,7 +841,9 @@ def build_production_graph() -> StateGraph:
     g.add_conditional_edges("keyframe_check", route_keyframe_check)
     add_step(g, "requests", "build", W.shot_request_items, "enq_clips")
     add_step(g, "clips", "build", _clips_with_budget, "enq_lipsync")
-    add_step(g, "lipsync", "build", W.lipsync_items, "enq_sound")
+    add_step(g, "lipsync", "build", W.lipsync_items, "settle_chains")
+    g.add_node("settle_chains", settle_chains)
+    g.add_conditional_edges("settle_chains", route_settle_chains)
     add_step(g, "sound", "build", W.sound_items, "enq_compile")
     add_step(g, "compile", "build", _compile_items, "enq_qa")
     add_step(g, "qa", "qa", W.qa_items, "plan_repairs")

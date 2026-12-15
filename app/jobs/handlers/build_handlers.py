@@ -14,7 +14,7 @@ from psycopg.types.json import Jsonb
 from app import db
 from app.config import dry_run, get_config
 from app.graphs import common, work
-from app.jobs import ledger
+from app.jobs import chains, ledger
 from app.jobs.errors import PermanentError
 from app.media import compile as media_compile, costs as media_costs, ffmpeg, providers, requests as media_requests, subtitles
 from app.media.routing import method_tier, needs_lipsync, shot_model_key
@@ -51,7 +51,7 @@ def llm_shot_list(job: dict) -> dict:
     material = shots_stage.build_material(sid, episode, ctx, setups)
     standing = job["request"].get("standing")
     notes = ("Standing notes from the reviewer (apply these):\n" + standing + "\n\n") if standing else ""
-    out, usage = llm.complete("director", story.build_system(shots_stage.SHOT_INSTRUCTIONS, ctx), [{"role": "user", "content": notes + material + story.notes_block(job)}],
+    out, usage = llm.complete("director", story.build_system(shots_stage.shot_instructions(), ctx), [{"role": "user", "content": notes + material + story.notes_block(job)}],
                               schema=ShotList, fixture=lambda: shots_stage.fixture_shot_list(sid, episode), cache_system=True)
     known = {s["name"] for s in setups} | {r["name"] for r in db.fetch_all("select name from camera_setups")}
     _fail_if(shots_stage.validate_shot_list(sid, episode, out.shots, known))
@@ -404,10 +404,12 @@ class VideoClip:
             if (info["width"], info["height"]) != (1080, 1920) and quality == "final":   # not a failure: the compile scales and pads (a draft is expected to be smaller)
                 conn.execute("insert into qa_results (series_id, episode_id, shot_id, qa_round, check_name, passed, detail) values (%s, %s, %s, 'precheck', 'resolution', false, %s)",
                              (job["series_id"], shot["episode_id"], shot["id"], Jsonb(info)))
-            if needs_lipsync(shot["tier"], shot["line_count"], shot["fallback_used"]):
+            synced = needs_lipsync(shot["tier"], shot["line_count"], shot["fallback_used"])
+            if synced:
                 conn.execute("update shots set raw_clip_r2_key = %s, status = 'rendered', spec = spec || %s where id = %s", (key, marker, shot["id"]))
             else:
                 conn.execute("update shots set raw_clip_r2_key = %s, final_clip_r2_key = %s, status = 'ready', spec = spec || %s where id = %s", (key, key, marker, shot["id"]))
+        chains.safely(chains.after_raw_clip if synced else chains.after_final_clip, job, shot["id"])   # its lip-sync now, or the next shot of its chain
         model = req.get("model_key") or "magi_2"
         seconds = float(shot["planned_duration"]) if model == "kling_avatar_v2_pro" else float(req.get("seconds") or shot["render_duration"])
         cost = media_costs.clip_price(model, duration=seconds, audio=bool(req.get("audio")), quality=quality, vendor=vendor) if model != "kling_avatar_v2_pro" \
@@ -444,6 +446,7 @@ class Lipsync:
             key = f"series/{job['series_id']}/episodes/{shot['episode_number']:02d}/shots/{shot['idx']}/synced_a{job['request']['sync_attempt']}.mp4"
             storage.put_file(key, local)
         db.execute("update shots set final_clip_r2_key = %s, status = 'ready' where id = %s", (key, shot["id"]))
+        chains.safely(chains.after_final_clip, job, shot["id"])   # the next shot of its chain starts from this clip's last frame
         return {"probe": info}
 
 

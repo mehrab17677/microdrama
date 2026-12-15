@@ -281,7 +281,7 @@ def shot_request_items(sid, batch, rnd) -> list[WorkItem]:
     return [
         WorkItem(JobKind.llm_shot_request, ANTHROPIC, {"shot_id": str(s["id"]), "attempts": s["attempts"], "model_key": shot_model_key(s), **_fb(s)},
                  episode_id=s["episode_id"], shot_id=s["id"])
-        for s in _batch_shots(sid, batch, ("keyframe_ready",)) if s["tier"] != "INSERT"
+        for s in _batch_shots(sid, batch, ("keyframe_ready", "chain_wait")) if s["tier"] != "INSERT"   # a chained shot's prompt is written before its start frame exists
     ]
 
 
@@ -309,28 +309,33 @@ def planned_video_cost(sid, batch) -> float:
 
 
 def clip_items(sid, batch, rnd) -> list[WorkItem]:
+    return [clip_item_for(sid, batch, s) for s in _batch_shots(sid, batch, ("keyframe_ready", "rendering"))]
+
+
+def _priority(s) -> int:
+    """Shots still to come in this shot's chain: the longest remaining chain is claimed first (0 for a shot in no chain)."""
+    return int(((s.get("spec") or {}).get("chain") or {}).get("rest") or 0)
+
+
+def clip_item_for(sid, batch, s) -> WorkItem:
+    """The clip job of one shot (a row of common.batch_shots). Used by the clips step and by a chained shot's release, so both build the same request."""
     from app.media import requests as media_requests
 
-    items = []
-    for s in _batch_shots(sid, batch, ("keyframe_ready", "rendering")):
-        if s["tier"] == "INSERT":
-            items.append(WorkItem(JobKind.ffmpeg_insert, LOCAL, {"shot_id": str(s["id"]), "attempt": s["attempts"], **_fb(s)}, episode_id=s["episode_id"], shot_id=s["id"]))
-            continue
-        prompt = _latest_prompt(s["id"], s["attempts"])
-        audio_key = f"series/{sid}/episodes/{s['episode_number']:02d}/shots/{s['idx']}/shot_audio.mp3"
-        if is_brand(s["spec"]) and s["tier"] in ("A", "B2"):
-            items.append(_brand_clip_item(sid, s, prompt, audio_key))
-            continue
-        mt = method_tier(s["tier"], s["fallback_used"], s["line_count"])
-        model = MODEL_KEY_BY_TIER[mt]
-        quality = providers.clip_quality(batch, s["spec"], model)
-        vendor = providers.video_vendor(model)
-        shot = {"id": str(s["id"]), "keyframe_r2_key": s["keyframe_r2_key"], "render_duration": s["render_duration"], "attempts": s["attempts"], "line_count": s["line_count"]}
-        req = media_requests.video_request(mt, shot, prompt["prompt"], prompt["camera_fixed"], audio_key, vendor=vendor, quality=quality)
-        cost = costs.shot_clip_cost(s["tier"], float(s["planned_duration"]), s["render_duration"], s["line_count"], s["fallback_used"], is_brand(s["spec"]), quality)
-        items.append(WorkItem(JobKind.video_clip, _clip_vendor(req["vendor"]), _clip_payload(s, mt, req, audio_key), endpoint=req["endpoint"], episode_id=s["episode_id"], shot_id=s["id"],
-                              budget_class="video", estimated_cost=cost))
-    return items
+    if s["tier"] == "INSERT":
+        return WorkItem(JobKind.ffmpeg_insert, LOCAL, {"shot_id": str(s["id"]), "attempt": s["attempts"], **_fb(s)}, episode_id=s["episode_id"], shot_id=s["id"])
+    prompt = _latest_prompt(s["id"], s["attempts"])
+    audio_key = f"series/{sid}/episodes/{s['episode_number']:02d}/shots/{s['idx']}/shot_audio.mp3"
+    if is_brand(s["spec"]) and s["tier"] in ("A", "B2"):
+        return _brand_clip_item(sid, s, prompt, audio_key)
+    mt = method_tier(s["tier"], s["fallback_used"], s["line_count"])
+    model = MODEL_KEY_BY_TIER[mt]
+    quality = providers.clip_quality(batch, s["spec"], model)
+    vendor = providers.video_vendor(model)
+    shot = {"id": str(s["id"]), "keyframe_r2_key": s["keyframe_r2_key"], "render_duration": s["render_duration"], "attempts": s["attempts"], "line_count": s["line_count"]}
+    req = media_requests.video_request(mt, shot, prompt["prompt"], prompt["camera_fixed"], audio_key, vendor=vendor, quality=quality)
+    cost = costs.shot_clip_cost(s["tier"], float(s["planned_duration"]), s["render_duration"], s["line_count"], s["fallback_used"], is_brand(s["spec"]), quality)
+    return WorkItem(JobKind.video_clip, _clip_vendor(req["vendor"]), _clip_payload(s, mt, req, audio_key), endpoint=req["endpoint"], episode_id=s["episode_id"], shot_id=s["id"],
+                    budget_class="video", estimated_cost=cost, priority=_priority(s))
 
 
 def _brand_clip_item(sid, s, prompt: dict, audio_key: str) -> WorkItem:
@@ -378,20 +383,23 @@ def _latest_prompt(shot_id, attempts) -> dict:
 
 
 def lipsync_items(sid, batch, rnd) -> list[WorkItem]:
+    return [item for s in _batch_shots(sid, batch, ("rendered", "syncing")) if (item := lipsync_item_for(sid, s)) is not None]
+
+
+def lipsync_item_for(sid, s) -> WorkItem | None:
+    """The lip-sync job of one shot (a row of common.batch_shots), or None when the shot is not lip-synced. Shared by the lipsync step and by a clip that starts
+    its own lip-sync as soon as it arrives (config pipeline_lipsync, and always inside a chain)."""
     from app.media import requests as media_requests
 
-    items = []
-    for s in _batch_shots(sid, batch, ("rendered", "syncing")):
-        if not needs_lipsync(s["tier"], s["line_count"], s["fallback_used"]):
-            continue
-        audio_key = f"series/{sid}/episodes/{s['episode_number']:02d}/shots/{s['idx']}/shot_audio.mp3"
-        kling_failed = db.fetch_one("select count(*) n from jobs where kind = 'lipsync' and shot_id = %s and endpoint = %s and status = 'failed'", (s["id"], falmedia.KLING_LIPSYNC))["n"]
-        engine = lipsync_engine(s["sync_attempts"], kling_failed, str(get_config("lipsync_fallback")))
-        req = media_requests.lipsync_request(s["raw_clip_r2_key"], audio_key, engine, seed_from=f"{s['id']}{s['sync_attempts']}")
-        cost = costs.shot_lipsync_cost(s["tier"], s["line_count"], s["render_duration"], s["fallback_used"], engine)
-        items.append(WorkItem(JobKind.lipsync, FAL, {"shot_id": str(s["id"]), "sync_attempt": s["sync_attempts"], "endpoint": req["endpoint"], "arguments": req["arguments"], **_fb(s)},
-                              endpoint=req["endpoint"], episode_id=s["episode_id"], shot_id=s["id"], budget_class="video", estimated_cost=cost))
-    return items
+    if not needs_lipsync(s["tier"], s["line_count"], s["fallback_used"]):
+        return None
+    audio_key = f"series/{sid}/episodes/{s['episode_number']:02d}/shots/{s['idx']}/shot_audio.mp3"
+    kling_failed = db.fetch_one("select count(*) n from jobs where kind = 'lipsync' and shot_id = %s and endpoint = %s and status = 'failed'", (s["id"], falmedia.KLING_LIPSYNC))["n"]
+    engine = lipsync_engine(s["sync_attempts"], kling_failed, str(get_config("lipsync_fallback")))
+    req = media_requests.lipsync_request(s["raw_clip_r2_key"], audio_key, engine, seed_from=f"{s['id']}{s['sync_attempts']}")
+    cost = costs.shot_lipsync_cost(s["tier"], s["line_count"], s["render_duration"], s["fallback_used"], engine)
+    return WorkItem(JobKind.lipsync, FAL, {"shot_id": str(s["id"]), "sync_attempt": s["sync_attempts"], "endpoint": req["endpoint"], "arguments": req["arguments"], **_fb(s)},
+                    endpoint=req["endpoint"], episode_id=s["episode_id"], shot_id=s["id"], budget_class="video", estimated_cost=cost, priority=_priority(s))
 
 
 def sound_items(sid, batch, rnd) -> list[WorkItem]:

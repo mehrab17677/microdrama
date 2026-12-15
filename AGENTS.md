@@ -138,7 +138,7 @@ app/
                        storage.py, errors.py, fixtures.py,
                        local_images.py / local_embeddings.py / local_voice.py (test-only open-source stand-ins)
   web/                 main.py, auth.py (argon2, sessions), deps.py, templating.py, routes/*.py, templates/*.html
-migrations/            0001_init.sql ... 0009_ambiguous_jobs.sql
+migrations/            0001_init.sql ... 0010_shot_chains.sql
 scripts/               migrate, seed_config, preflight, create_admin, reset_password, smoke_vendors, smoke_story, smoke_look,
                        retention, retire_rules, reembed_library, make_fixtures, dev_postgres.sh, set_secret.sh, live_story.sh, vosu_login, vosu_check,
                        gcp_create_vm.sh, vm_bootstrap.sh
@@ -162,7 +162,8 @@ R2 keys follow `series/<series id>/...` (for example `series/<id>/episodes/NN/sh
 The database stores keys, never URLs.
 
 Useful `shots.spec` keys: `brand`, `placement_kind`, `feedback_id`, `feedback_note`, `prev_keyframe`, `rendered_quality` (draft|final), `quality` (final after
-the pilot upgrade), `learn_counted`. Audit notes (`audit_log.action` like `note:<key>`) carry free text between steps (gate notes, repair notes, redo notes).
+the pilot upgrade), `learn_counted`, `continues_previous` and `chain` ({pred, next, rest}; chained shots, `docs/CHAINED_SHOTS.md`). `shots.last_frame_r2_key` is the
+frame a chained successor starts from. Audit notes (`audit_log.action` like `note:<key>`) carry free text between steps (gate notes, repair notes, redo notes).
 
 ---
 
@@ -185,7 +186,7 @@ the pilot upgrade), `learn_counted`. Audit notes (`audit_log.action` like `note:
 
 Batches: `pilot` (first episodes) then `full`. Episode status: outlined -> scripted -> shots_planned -> voiced -> keyframed -> rendered -> compiled -> qa_passed -> approved.
 Job status: queued -> running -> submitted -> succeeded | failed | cancelled, or `ambiguous` (outcome unknown; a person decides).
-Shot status: planned -> keyframe_ready -> rendering -> rendered -> syncing -> ready -> qa_passed | qa_failed | needs_human.
+Shot status: planned (or chain_wait: a chained shot waiting for its predecessor's last frame) -> keyframe_ready -> rendering -> rendered -> syncing -> ready -> qa_passed | qa_failed | needs_human.
 
 ---
 
@@ -206,7 +207,10 @@ Shot status: planned -> keyframe_ready -> rendering -> rendered -> syncing -> re
   admin resends it (accepting a possible double charge) or marks it failed (`POST /productions/{id}/jobs/{job_id}/resolve`, audit-logged).
   fal is submitted with ONE plain POST to its queue (`falmedia.submit`), because `fal_client.submit` retries a POST up to 10 times on a lost answer.
   `app/vendors/errors.py` maps HTTP/SDK errors.
-- **Claiming** respects `vendor_concurrency` per vendor (a limit of 0 pauses a vendor) and, for `budget_class = video` jobs in the submit phase, the budget.
+- **Claiming** respects `vendor_concurrency` per vendor (a limit of 0 pauses a vendor), `model_concurrency` per vendor and model, and, for `budget_class = video`
+  jobs in the submit phase, the budget. Within a series, higher `jobs.priority` goes first (shots still to come in a chain), after the per-series fairness.
+- **Inside a running step** a job can add work to its own wait group (`steps.enqueue_into`), before it is marked succeeded: a finished clip starts its lip-sync
+  (`pipeline_lipsync`, and always in a chain) and releases the next chained shot (`app/jobs/chains.py`).
 - **Budget** (`app/budget.py`): one row per series and batch, created when clips are first enqueued (planned cost of one attempt of every clip and lip-sync).
   Estimates are charged at claim; spend over 100% alerts; over 125% (plus approved extra) holds the series (`held_budget`) until the owner approves more.
 - **Async completion**: fal webhooks (`POST /webhooks/fal`, Ed25519 verified) or the poller; Higgsfield and VOSU are poll-only. All move the job to phase `finalize`.
@@ -227,7 +231,8 @@ Shot status: planned -> keyframe_ready -> rendering -> rendered -> syncing -> re
   that rewrites the section (`enq_bible`; `enq_regen_cast`; `regen_script` -> `enq_regen_beats` / `enq_scripts`) and then to the same gate. Regeneration prompts carry the
   current version and the feedback (`story_sections.regen_block`); rows are updated in place by code, never deleted and inserted (other rows point at them).
   Tables are the source of truth for cast, sets, outfits, beats and scripts; `story_bibles` versions hold only the summary fields; `story.bible_view(sid)` assembles the prompt view.
-- Build order: shot_lists -> validate_shots -> audio_tags -> tts -> fit_durations -> keyframes -> keyframe_check -> requests -> clips -> lipsync -> sound ->
+- Build order: shot_lists -> validate_shots -> audio_tags -> tts -> fit_durations -> keyframes -> keyframe_check -> requests -> clips -> lipsync -> settle_chains (back to
+  keyframes once for chained shots that could not continue) -> sound ->
   compile -> qa -> plan_repairs (loops back to keyframes, max rounds) -> learn -> apply_learning -> gate4 (pilot) or gate5 (full).
 - `to_full_batch` (Gate 4 continue) runs `upgrade_draft_pilot`, then switches the batch to `full`.
 - `apply_feedback` resets the affected shots by category (picture/brand -> new keyframe; lipsync -> redo lip-sync; voice -> re-voice and refit durations;
@@ -339,7 +344,7 @@ lipsync_fallback, timing, qa_thresholds, originality_cosine_max, image_quality, 
 nano_banana_resolution, image_prices, image_size_mode, seedance_fps, ambience_db, fal_timeout_minutes, gate_reminder_hours, story_min_words, chunk_words,
 ingest_group_words, max_upload_mb, pilot_rework_rounds, raw_retention_days, shot_count_range, episode_count_range, dryrun_episode_count, music_model,
 sfx_model, stt_model, voice_design_model, tts_model, runtime_bounds, speech_elements (off by default), speech_dialects, model_concurrency (`vendor:model_key`),
-vosu_models, vosu_folder, ambiguous_submission_guard (on by default).
+vosu_models, vosu_folder, ambiguous_submission_guard (on by default), last_frame_handoff, handoff_max_chain, handoff_tiers, chain_gate, pipeline_lipsync (all off by default).
 
 Adding a key: add it to `CONFIG_DEFAULTS` with a description, read it with a fallback to the default if older databases may lack it, run
 `python -m scripts.seed_config` on existing databases, and mention it in the relevant doc.
@@ -377,7 +382,7 @@ bash scripts/dev_postgres.sh               # Postgres 16 + pgvector on localhost
 - Vendor HTTP tests use fakes (monkeypatch `httpx.request` and set `DRY_RUN=0` inside the test). Never hit a real vendor in tests.
 - Test files by area: phase0 (migrations, preflight), phase1 (auth, team), phase2 (ledger, queue, budget), phase3 (vendor clients, webhook), phase4 (library),
   phase5 (graph, gates, intake), phase6 (story), test_story_sections (three-section story review, edits, regeneration), test_speech_elements, phase7 (look), phase8 (build, compile), phase9 (QA, repair, learning), phase10 (feedback, money, pages),
-  phase11 (ad placement), phase12 (delivery, retention, concurrency), plus test_vosu, test_ambiguous, test_ambiguous_web, test_higgsfield, test_video_models, test_lipsync_fallback, test_fal_images,
+  phase11 (ad placement), phase12 (delivery, retention, concurrency), plus test_vosu, test_ambiguous, test_ambiguous_web, test_chains, test_higgsfield, test_video_models, test_lipsync_fallback, test_fal_images,
   test_local_images, test_live_roles, test_retry, test_gate_feedback, test_ui_flows, test_hardening.
 
 ---
@@ -419,6 +424,7 @@ docs (and Higgsfield's free `POST /estimate/{model}`); add a smoke step in `scri
 | `README.md` | overview, processes, develop |
 | `docs/DEVELOPMENT_PLAN.md` | the phase plan from the guide, verified dependencies, decisions |
 | `docs/VENDOR_NOTES.md` | every vendor fact checked, differences from the guide, per-phase decisions |
+| `docs/CHAINED_SHOTS.md` | chained shots: the last frame of one shot starts the next; fast release, priority, fall-back |
 | `docs/VOSU.md` | video on VOSU (Happy Wan, MAGI-2): MCP client, sign-in, prices, test clips |
 | `docs/HIGGSFIELD.md` | video on Higgsfield, failover, draft pilot, prices, smoke test |
 | `docs/IMAGE_MODELS.md` | image models, purposes, prices, Look-gate redo, embeddings |

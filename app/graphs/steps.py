@@ -28,6 +28,7 @@ class WorkItem:
     shot_id: object = None
     budget_class: str = "none"
     estimated_cost: float = 0
+    priority: int = 0              # claim order within a series: shots still to come in its chain (app/jobs/queue.py)
     attempt: int = field(default=1, init=False)
 
 
@@ -67,7 +68,7 @@ def enqueue_step(series_id, step: str, batch: str, rnd: int, items: list[WorkIte
             row = ledger.enqueue(
                 item.kind, series_id=series_id, episode_id=item.episode_id, shot_id=item.shot_id, wait_group=group, vendor=item.vendor,
                 endpoint=item.endpoint, request=item.request, budget_class=item.budget_class, estimated_cost=item.estimated_cost,
-                attempt=item.attempt, conn=conn,
+                attempt=item.attempt, conn=conn, priority=item.priority,
             )
             if row["status"] in ledger.ACTIVE:
                 active_ids.append(row["id"])
@@ -78,3 +79,23 @@ def enqueue_step(series_id, step: str, batch: str, rnd: int, items: list[WorkIte
             return "waiting", exhausted
         conn.execute("update series set waiting_group = null, updated_at = now() where id = %s", (series_id,))
         return "idle", exhausted
+
+
+def enqueue_into(series_id, group: str, item: WorkItem) -> dict | None:
+    """Add one item to a wait group that is already running (a chained shot released by its predecessor, a lip-sync started as soon as its clip arrived).
+    The step's own rules apply: a failed earlier attempt bumps the attempt number, and None is returned once max_attempts is used up. The caller adds the job
+    while the job that triggers it is still running, so the group can never look finished in between."""
+    max_attempts = int(get_config("max_attempts"))
+    attempt = 1
+    while True:
+        key = ledger.idempotency_key(item.kind, series_id, item.episode_id, item.shot_id, attempt, item.request)
+        row = db.fetch_one("select status from jobs where idempotency_key = %s", (key,))
+        if not (row and row["status"] == "failed"):
+            break
+        attempt += 1
+        if attempt > max_attempts:
+            return None
+    return ledger.enqueue(item.kind, series_id=series_id, episode_id=item.episode_id, shot_id=item.shot_id, wait_group=group, vendor=item.vendor,
+                          endpoint=item.endpoint, request=item.request, budget_class=item.budget_class, estimated_cost=item.estimated_cost,
+                          attempt=attempt, priority=item.priority)
+

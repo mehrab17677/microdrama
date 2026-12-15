@@ -77,6 +77,13 @@ CONFIG_DEFAULTS: dict[str, tuple[object, str]] = {
     "pilot_quality": ("draft", "draft: pilot clips render at lower quality (720p) for the Gate 4 approval, then the pilot is rendered again at full quality after approval; final: pilot at full quality"),
     "pilot_draft_resolution": ("720p", "Resolution of a draft clip (Happy Wan, Seedance 2.0, and MAGI-2 on VOSU; MAGI-2 on Higgsfield has only 1080p, so its pilot clips there are final). Lip-sync needs at least 720 px on both sides, so do not go lower than 720p"),
     "max_attempts": (3, "Attempts per failed work item"),
+    "last_frame_handoff": (False, "Chained shots: when the director marks a shot as continuing the previous one (same scene, set, time of day, a shared character in the same "
+                                  "outfit), the real last frame of the previous shot's final clip is its start frame (no keyframe image), and its clip starts the moment that frame exists"),
+    "handoff_max_chain": (3, "Most shots in one chain (a chain longer than this is cut and the next shot starts a new chain): bounds the serial render time"),
+    "handoff_tiers": (["A", "B2", "C", "S"], "Tiers that may start from the previous shot's last frame. B1 (the talking-head avatar) is left out: it needs a clean portrait"),
+    "chain_gate": ("none", "Check on a last frame before it becomes the next start frame: none, or face (the character's face must match the master, as for keyframes; "
+                           "a failed check gives the next shot its own keyframe instead)"),
+    "pipeline_lipsync": (False, "Start each speaking shot's lip-sync as soon as its raw clip arrives instead of after every clip of the step (shots in a chain always do)"),
     "ambiguous_submission_guard": (True, "Never resend a paid video or lip-sync submission whose outcome is unknown (worker died after sending it, or the answer was lost) to a "
                                          "vendor that cannot recognise a repeat (fal, VOSU): park the job as 'ambiguous' for a person instead. Higgsfield takes an idempotency key and is not affected"),
     "lipsync_fallback": ("latentsync", "Lip-sync engine for the first redo and after Kling refuses a clip: latentsync, or none to keep Kling only"),
